@@ -314,6 +314,51 @@ fn switch(host: &str, user: &str) -> Result<()> {
     Ok(())
 }
 
+/// Runs `gh <args>` as `acc` on the user's terminal (prompts allowed) and returns its exit code.
+/// `repo` (`HOST/OWNER/REPO`) is passed as `GH_REPO`, so `gh` need not work out the repository
+/// from remotes that use an SSH alias instead of the real host.
+pub fn run_as(acc: &Account, args: &[String], repo: Option<&str>) -> Result<i32> {
+    let mut c = gh_as(acc)?;
+    c.env_remove("GH_PROMPT_DISABLED").env_remove("GH_PAGER");
+    if let Some(r) = repo {
+        c.env("GH_REPO", r);
+    }
+    let status = c.args(args).status().context("failed to run gh")?;
+    Ok(status.code().unwrap_or(1))
+}
+
+/// Runs `gh auth login` for `host` (a browser or device-code sign-in). `gh` makes the new account
+/// the active one, so the previously active account is restored afterwards.
+pub fn login(host: &str) -> Result<()> {
+    let previous = accounts()
+        .into_iter()
+        .find(|a| a.host.eq_ignore_ascii_case(host) && a.active);
+    let status = gh_cmd()
+        .env_remove("GH_PROMPT_DISABLED")
+        .args([
+            "auth",
+            "login",
+            "--hostname",
+            host,
+            "--git-protocol",
+            "ssh",
+            "--skip-ssh-key",
+        ])
+        .status()
+        .context("failed to run gh");
+    if let Some(p) = &previous
+        && accounts()
+            .iter()
+            .any(|a| a.active && a.host == p.host && a.user != p.user)
+    {
+        switch(&p.host, &p.user)?;
+    }
+    if !status?.success() {
+        bail!("gh auth login did not finish");
+    }
+    Ok(())
+}
+
 /// Runs `gh auth refresh` (a browser or device-code sign-in) to add [`KEY_SCOPE`] to the
 /// account. `gh` only refreshes the active account, so another one is switched to for the
 /// duration and the previous active account is restored afterwards.

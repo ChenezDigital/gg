@@ -17,13 +17,15 @@ use crate::config::Config;
 use crate::interactive::{self, Action};
 use crate::{git, ui};
 
+// Bright variants on purpose: Windows PowerShell 5.1 remaps the console's DarkMagenta slot to its
+// blue background and DarkYellow to near-white, which made the plain colors invisible or wrong.
 const PALETTE: [Color; 6] = [
-    Color::Green,
-    Color::Magenta,
-    Color::Yellow,
-    Color::Blue,
-    Color::Cyan,
-    Color::Red,
+    Color::LightGreen,
+    Color::LightMagenta,
+    Color::LightYellow,
+    Color::LightBlue,
+    Color::LightCyan,
+    Color::LightRed,
 ];
 const ACCENT: Color = Color::Cyan;
 
@@ -486,6 +488,15 @@ fn pane(title: &str, focused: bool) -> Block<'static> {
         .padding(Padding::horizontal(1))
 }
 
+/// Space between columns in the Repository and Profiles panes.
+const GAP: &str = "   ";
+
+/// Pads a span with trailing spaces to `width` display cells, keeping its style.
+fn padded(span: Span<'static>, width: usize) -> Span<'static> {
+    let fill = width.saturating_sub(span.width());
+    Span::styled(format!("{}{}", span.content, " ".repeat(fill)), span.style)
+}
+
 fn repo_lines(app: &App) -> Vec<Line<'static>> {
     let Some(r) = &app.repo else {
         return vec![
@@ -495,58 +506,69 @@ fn repo_lines(app: &App) -> Vec<Line<'static>> {
         ];
     };
     let g = ui::glyphs();
+
+    // Left column of labels: "repo", "user", then one row per remote, named after it.
+    let label_w = r
+        .remotes
+        .iter()
+        .map(|(n, ..)| n.chars().count())
+        .chain([4])
+        .max()
+        .unwrap_or(4);
+    let label = |s: &str| padded(s.to_string().dark_gray(), label_w + GAP.len());
+
     let mut head = vec![
+        label("repo"),
         r.name.clone().bold(),
-        format!("  {} ", g.branch).dark_gray(),
+        format!("{GAP}{} ", g.branch).dark_gray(),
         r.branch.clone().cyan(),
     ];
     if let Some((ahead, behind)) = r.ahead_behind {
         if ahead > 0 {
-            head.push(format!("  ↑{ahead}").green());
+            head.push(format!("{GAP}↑{ahead}").green());
         }
         if behind > 0 {
-            head.push(format!("  ↓{behind}").yellow());
+            head.push(format!("{GAP}↓{behind}").light_yellow());
         }
         if ahead == 0 && behind == 0 {
-            head.push("  in sync".dark_gray());
+            head.push(format!("{GAP}in sync").dark_gray());
         }
     }
     head.push(if r.dirty > 0 {
-        format!("  {} {} changed", g.edit, r.dirty).yellow()
+        format!("{GAP}{} {} changed", g.edit, r.dirty).light_yellow()
     } else {
-        format!("  {} clean", g.check).green()
+        format!("{GAP}{} clean", g.check).green()
     });
 
     let who = match &r.profile {
         Some(p) => badge(&app.cfg, p),
-        None => format!("{} no profile (press r)", g.warn).yellow().bold(),
+        None => format!("{} no profile (press r)", g.warn).light_yellow().bold(),
     };
     let mut lines = vec![
         Line::from(head),
-        Line::from(vec!["as ".dark_gray(), who, "  ".into(), r.author.clone().dark_gray()]),
+        Line::from(vec![label("user"), who, GAP.into(), r.author.clone().dark_gray()]),
     ];
     if r.remotes.is_empty() {
-        lines.push(Line::from("no remotes (press a to add one)".dark_gray()));
+        lines.push(Line::from(vec![
+            label(""),
+            "no remotes (press a to add one)".dark_gray(),
+        ]));
     }
+    let url_w = r.remotes.iter().map(|(_, u, _)| u.chars().count()).max().unwrap_or(0);
     for (name, url, state) in &r.remotes {
         let tag = match state {
-            RemoteState::Profile(p) => {
-                let mismatch = r.profile.as_ref().is_some_and(|i| i != p);
-                let mut s = vec![Span::styled(
-                    format!("{} {p}", g.check),
-                    Style::new().fg(color_of(&app.cfg, p)),
-                )];
-                if mismatch {
-                    s = vec![format!("{} {p} ≠ identity", g.warn).yellow()];
-                }
-                s
+            RemoteState::Profile(p) if r.profile.as_ref().is_some_and(|i| i != p) => {
+                format!("{} {p} ≠ identity", g.warn).light_yellow()
             }
-            RemoteState::Direct(h) => vec![format!("{} {h} directly", g.warn).yellow()],
-            RemoteState::Unmanaged => vec!["· unmanaged".dark_gray()],
+            RemoteState::Profile(p) => Span::styled(format!("{} {p}", g.check), Style::new().fg(color_of(&app.cfg, p))),
+            RemoteState::Direct(h) => format!("{} {h} directly", g.warn).light_yellow(),
+            RemoteState::Unmanaged => "· unmanaged".dark_gray(),
         };
-        let mut spans = vec![format!("{name} ").bold(), url.clone().dark_gray(), "  ".into()];
-        spans.extend(tag);
-        lines.push(Line::from(spans));
+        lines.push(Line::from(vec![
+            label(name),
+            padded(url.clone().dark_gray(), url_w + GAP.len()),
+            tag,
+        ]));
     }
     lines
 }
@@ -558,25 +580,29 @@ fn default_span(cfg: &Config) -> Span<'static> {
         .unwrap_or_else(|| "no default".dark_gray())
 }
 
+/// One row per profile, in columns: default marker, name, key status, GitHub user (last, as most
+/// profiles have none and an empty middle column would leave a wide gap).
 fn profile_lines(app: &App) -> Vec<Line<'static>> {
     let cfg = &app.cfg;
     let g = ui::glyphs();
+    let user_of = |p: &crate::config::Profile| p.username.as_deref().map(|u| format!("@{u}")).unwrap_or_default();
+    let name_w = cfg.profiles.keys().map(|n| badge(cfg, n).width()).max().unwrap_or(0);
     let mut lines: Vec<Line> = cfg
         .profiles
         .iter()
         .map(|(name, p)| {
             let star = if cfg.default.as_deref() == Some(name) {
-                format!("{} ", g.star).yellow()
+                format!("{} ", g.star).light_yellow()
             } else {
                 "  ".into()
             };
-            let user = p.username.as_deref().map(|u| format!(" @{u}")).unwrap_or_default();
+            let user = format!("{GAP}{}", user_of(p)).dark_gray();
             let key = if p.key_path().exists() {
-                format!("  {} key", g.check).green()
+                format!("{} key", g.check).green()
             } else {
-                format!("  {} key", g.cross).red()
+                format!("{} key", g.cross).red()
             };
-            Line::from(vec![star, badge(cfg, name), user.dark_gray(), key])
+            Line::from(vec![star, padded(badge(cfg, name), name_w + GAP.len()), key, user])
         })
         .collect();
     if lines.is_empty() {
@@ -645,7 +671,7 @@ fn draw(f: &mut ratatui::Frame, app: &mut App) {
         .dark_gray(),
     ];
     if let Some(latest) = crate::update::cached_update() {
-        title_spans.push(format!("  ↑ v{latest} available").yellow().bold());
+        title_spans.push(format!("  ↑ v{latest} available").light_yellow().bold());
     }
     f.render_widget(Line::from(title_spans), title);
 

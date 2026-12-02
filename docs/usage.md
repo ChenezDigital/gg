@@ -132,6 +132,17 @@ gg clone [-p|--profile <profile>] <repo> [dir] [git clone options…]
 | `gg remote delete <name>` | Removes a remote. Aliases: `remove`, `rm` |
 | `gg remote rename …`, `prune`, … | Any other subcommand is passed to `git remote` |
 
+### Pull requests
+
+`gg pr [args]` runs `gh pr [args]` with the [GitHub CLI](#github-cli), signed in as the GitHub account of the profile that the repository's remote (`origin`, else the first remote) authenticates as. Without a matching remote, it uses the repository's profile. Which account is active in `gh` doesn't matter.
+
+| Command | Description |
+|---|---|
+| `gg pr` / `gg pr --fill` / `gg pr --draft …` | With no arguments, or only flags, it runs `gh pr create` |
+| `gg pr list`, `gg pr view 12`, `gg pr merge …`, … | Any other subcommand is passed to `gh pr` |
+
+`gg` passes the repository to `gh` as `GH_REPO`, translating the remote's SSH alias (such as `github-work`) back to the real host, which `gh` can't always do itself. `--repo` still overrides it. The profile needs a `--username`. If `gh` isn't logged in to that account, `gg` offers to run `gh auth login` and then switches `gh` back to the account that was active before.
+
 ### Profiles
 
 | Command | Description |
@@ -172,6 +183,7 @@ If the [GitHub CLI](https://cli.github.com) (`gh`) is installed and logged in, `
 
 - **Import:** `gg setup`, the dashboard's *Add profile* and `gg profile add <name>` (when author and email aren't given) offer every `gh` account without a matching profile (same host and username). The profile is pre-filled from the account: username, host, name, and the public email, or GitHub's private no-reply address (`<id>+<login>@users.noreply.github.com`) when none is public. Every field can be changed in the prompts.
 - **Adding keys:** after generating a key (setup, `gg ssh keygen`, dashboard *Generate key*) or in the dashboard's *Public key*, `gg` offers to add the key to the profile's account with `gh ssh-key add`, using that account's own token. `gh auth login` doesn't grant the `admin:public_key` permission this needs, so the first time `gg` offers to run `gh auth refresh -s admin:public_key` (a browser sign-in). `gh` can only refresh its active account, so `gg` switches to the profile's account for the sign-in and switches back afterwards.
+- **Pull requests:** [`gg pr`](#pull-requests) runs `gh pr` with the token of the profile's account.
 
 Without `gh`, or for profiles without a matching `gh` account, `gg` prints the key and the page to paste it into.
 

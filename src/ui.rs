@@ -6,6 +6,7 @@ use console::{Color, style};
 
 use crate::config::Config;
 
+// Shown with `.bright()`: see the PALETTE note in tui.rs (Windows PowerShell 5.1 color remap).
 const PALETTE: [Color; 6] = [
     Color::Green,
     Color::Magenta,
@@ -23,6 +24,7 @@ pub fn profile_index(cfg: &Config, name: &str) -> usize {
 pub fn badge(cfg: &Config, name: &str) -> String {
     style(format!("● {name}"))
         .fg(PALETTE[profile_index(cfg, name)])
+        .bright()
         .bold()
         .to_string()
 }
@@ -83,7 +85,7 @@ pub fn ok(msg: impl std::fmt::Display) -> String {
 }
 
 pub fn warn(msg: impl std::fmt::Display) -> String {
-    format!("{} {msg}", style("!").yellow().bold())
+    format!("{} {msg}", style("!").yellow().bright().bold())
 }
 
 pub fn fail(msg: impl std::fmt::Display) -> String {

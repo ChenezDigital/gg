@@ -4,6 +4,18 @@ All notable changes to gg are documented here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+### Added
+
+- `gg pr`: runs `gh pr` as the GitHub account of the profile the repository's remote authenticates as, whichever account `gh` has active. With no arguments, or only flags, it opens a pull request (`gh pr create`). The repository is passed to `gh` with the remote's SSH alias translated back to the real host. If `gh` isn't logged in to the account, `gg` offers `gh auth login` and then restores the previously active account.
+
+### Changed
+
+- The dashboard's Repository and Profiles panes are laid out in aligned columns: Repository rows carry a `repo` / `user` / remote-name label, and Profiles lines up name, key status and GitHub user.
+
+### Fixed
+
+- Profile colors and yellow highlights are readable in Windows PowerShell 5.1, whose console remaps dark magenta to its blue background and dark yellow to near-white. The default profile was invisible there. gg now uses the bright color variants.
+
 ## [0.3.0] - 2026-12-02
 
 ### Added
