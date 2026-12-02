@@ -171,6 +171,23 @@ const ACCOUNTS: &[Entry] = &[
     item('q', "Quit", "Leave gg.", Action::Quit),
 ];
 
+// The left column when not inside a repository: how to get one.
+const CREATE: &[Entry] = &[
+    Entry::Header("New repository"),
+    item(
+        'i',
+        "Init",
+        "Create a new repository here (and, with gh, on GitHub too).",
+        Action::Init,
+    ),
+    item(
+        'o',
+        "Clone",
+        "Clone owner/repo or a URL with a chosen profile.",
+        Action::Clone,
+    ),
+];
+
 struct RepoInfo {
     name: String,
     branch: String,
@@ -231,8 +248,10 @@ struct App {
     message: Option<Line<'static>>,
 }
 
-fn columns() -> [&'static [Entry]; 2] {
-    [GIT, ACCOUNTS]
+/// The two action columns. The left one depends on whether we're inside a repository: its Git
+/// actions when we are, the "new repository" menu (Init / Clone) when we are not.
+fn columns(has_repo: bool) -> [&'static [Entry]; 2] {
+    [if has_repo { GIT } else { CREATE }, ACCOUNTS]
 }
 
 fn first_item(entries: &[Entry]) -> usize {
@@ -255,10 +274,11 @@ impl App {
         let cfg = Config::load()?;
         let repo = RepoInfo::load(&cfg);
         let mut states = [ListState::default(), ListState::default()];
-        for (s, entries) in states.iter_mut().zip(columns()) {
+        for (s, entries) in states.iter_mut().zip(columns(repo.is_some())) {
             s.select(Some(first_item(entries)));
         }
-        let col = if repo.is_some() { 0 } else { 1 };
+        // The left column is always usable now (Git actions, or the create menu), so focus it.
+        let col = 0;
         Ok(Self {
             cfg,
             repo,
@@ -272,37 +292,24 @@ impl App {
         self.cfg = Config::load()?;
         let had_repo = self.repo.is_some();
         self.repo = RepoInfo::load(&self.cfg);
-        if self.repo.is_none() {
-            self.col = 1;
-        } else if !had_repo {
-            // Just moved into a repository (a clone): its actions are what's next.
+        if self.repo.is_some() && !had_repo {
+            // Just moved into a repository (a clone/init): its actions are what's next.
             self.col = 0;
         }
         Ok(())
     }
 
-    fn enabled(&self, col: usize) -> bool {
-        col == 1 || self.repo.is_some()
-    }
-
     fn selected(&self) -> Option<&'static Entry> {
         let i = self.states[self.col].selected()?;
-        columns()[self.col].get(i)
+        columns(self.repo.is_some())[self.col].get(i)
     }
 
     fn switch(&mut self) {
-        let other = 1 - self.col;
-        if self.enabled(other) {
-            self.col = other;
-        } else {
-            self.message = Some(Line::from(
-                " Git commands need a repository: cd into one or clone it.".yellow(),
-            ));
-        }
+        self.col = 1 - self.col;
     }
 
     fn step(&mut self, delta: isize) {
-        let entries = columns()[self.col];
+        let entries = columns(self.repo.is_some())[self.col];
         let n = entries.len() as isize;
         let mut i = self.states[self.col].selected().unwrap_or(0) as isize;
         for _ in 0..n {
@@ -315,7 +322,7 @@ impl App {
     }
 
     fn jump(&mut self, end: bool) {
-        let entries = columns()[self.col];
+        let entries = columns(self.repo.is_some())[self.col];
         let i = if end {
             entries
                 .iter()
@@ -327,19 +334,15 @@ impl App {
         self.states[self.col].select(Some(i));
     }
 
-    /// Selects the item bound to a hotkey and returns its action.
+    /// Selects the item bound to a hotkey and returns its action. The focused column is searched
+    /// first, so a key both columns use (e.g. `i`, `o`) resolves to the one in view.
     fn hotkey(&mut self, c: char) -> Option<Action> {
-        for col in 0..2 {
-            for (i, e) in columns()[col].iter().enumerate() {
+        let cols = columns(self.repo.is_some());
+        for col in [self.col, 1 - self.col] {
+            for (i, e) in cols[col].iter().enumerate() {
                 if let Entry::Item { key, action, .. } = e
                     && *key == c
                 {
-                    if !self.enabled(col) {
-                        self.message = Some(Line::from(
-                            " Git commands need a repository: cd into one or clone it.".yellow(),
-                        ));
-                        return None;
-                    }
                     self.col = col;
                     self.states[col].select(Some(i));
                     return Some(*action);
@@ -584,27 +587,14 @@ fn profile_lines(app: &App) -> Vec<Line<'static>> {
 
 fn list_widget(app: &App, col: usize, title: &str) -> List<'static> {
     let focused = app.col == col;
-    let enabled = app.enabled(col);
-    let items: Vec<ListItem> = columns()[col]
+    let items: Vec<ListItem> = columns(app.repo.is_some())[col]
         .iter()
         .map(|e| match e {
             Entry::Header(h) => ListItem::new(Line::from(h.to_uppercase().dark_gray().bold())),
-            Entry::Item { key, label, .. } => {
-                let key_style = if enabled {
-                    Style::new().fg(ACCENT).bold()
-                } else {
-                    Style::new().dark_gray()
-                };
-                let label_style = if enabled {
-                    Style::new()
-                } else {
-                    Style::new().dark_gray()
-                };
-                ListItem::new(Line::from(vec![
-                    Span::styled(format!(" {key} "), key_style),
-                    Span::styled(label.to_string(), label_style),
-                ]))
-            }
+            Entry::Item { key, label, .. } => ListItem::new(Line::from(vec![
+                Span::styled(format!(" {key} "), Style::new().fg(ACCENT).bold()),
+                Span::styled(label.to_string(), Style::new()),
+            ])),
         })
         .collect();
     let highlight = if focused {
@@ -612,12 +602,8 @@ fn list_widget(app: &App, col: usize, title: &str) -> List<'static> {
     } else {
         Style::new().add_modifier(Modifier::DIM)
     };
-    let mut block = pane(title, focused);
-    if !enabled {
-        block = block.title_bottom(Line::from(" no repository ").dark_gray());
-    }
     List::new(items)
-        .block(block)
+        .block(pane(title, focused))
         .highlight_style(highlight)
         .highlight_symbol(if focused {
             format!("{} ", ui::glyphs().pointer)
@@ -631,31 +617,37 @@ fn draw(f: &mut ratatui::Frame, app: &mut App) {
     let repo = repo_lines(app);
     let profiles = profile_lines(app);
     let top_h = (repo.len().max(profiles.len()) as u16 + 2).clamp(4, 9);
-    let body_h = GIT.len().max(ACCOUNTS.len()) as u16 + 2;
+    let [left_col, _] = columns(app.repo.is_some());
+    let body_h = left_col.len().max(ACCOUNTS.len()) as u16 + 2;
 
-    let [title, top, body, info, footer] = Layout::vertical([
+    // The Min(0) spacer absorbs any extra height, pinning the footer to the bottom of the terminal.
+    let [title, top, body, info, _spacer, footer] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Length(top_h),
         Constraint::Max(body_h),
         Constraint::Length(4),
+        Constraint::Min(0),
         Constraint::Length(1),
     ])
     .areas(f.area());
 
-    f.render_widget(
-        Line::from(vec![
-            " gg ".black().on_cyan().bold(),
-            " git account switcher".cyan().bold(),
-            "  ·  ".dark_gray(),
-            Span::raw(if app.repo.is_some() {
-                "repository"
-            } else {
-                "no repository"
-            })
-            .dark_gray(),
-        ]),
-        title,
-    );
+    let mut title_spans = vec![
+        " gg ".black().on_cyan().bold(),
+        " git account switcher".cyan().bold(),
+        "  ·  ".dark_gray(),
+        format!("v{}", crate::update::CURRENT).dark_gray(),
+        "  ·  ".dark_gray(),
+        Span::raw(if app.repo.is_some() {
+            "repository"
+        } else {
+            "no repository"
+        })
+        .dark_gray(),
+    ];
+    if let Some(latest) = crate::update::cached_update() {
+        title_spans.push(format!("  ↑ v{latest} available").yellow().bold());
+    }
+    f.render_widget(Line::from(title_spans), title);
 
     let [repo_area, prof_area] =
         Layout::horizontal([Constraint::Percentage(55), Constraint::Percentage(45)]).areas(top);
@@ -663,7 +655,7 @@ fn draw(f: &mut ratatui::Frame, app: &mut App) {
     f.render_widget(Paragraph::new(profiles).block(pane("Profiles", false)), prof_area);
 
     let [left, right] = Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)]).areas(body);
-    let git_list = list_widget(app, 0, "Git");
+    let git_list = list_widget(app, 0, if app.repo.is_some() { "Git" } else { "New repository" });
     let acc_list = list_widget(app, 1, "Accounts & SSH");
     f.render_stateful_widget(git_list, left, &mut app.states[0]);
     f.render_stateful_widget(acc_list, right, &mut app.states[1]);

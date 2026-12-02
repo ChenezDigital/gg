@@ -1,8 +1,9 @@
+use std::fs;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use console::style;
 use dialoguer::theme::ColorfulTheme;
 use dialoguer::{Confirm, Input, Select};
@@ -568,6 +569,7 @@ pub enum Action {
     RemoteDelete,
     Whoami,
     Clone,
+    Init,
     Default,
     ProfileAdd,
     ProfileEdit,
@@ -669,6 +671,7 @@ fn run_action_inner(cfg: &mut Config, action: Action) -> Result<bool> {
                 );
             }
         }
+        Action::Init => return run_init(cfg),
         Action::Status => {
             git::passthrough(&["status"])?;
         }
@@ -814,4 +817,165 @@ fn run_action_inner(cfg: &mut Config, action: Action) -> Result<bool> {
         Action::Setup => setup(cfg)?,
     }
     Ok(true)
+}
+
+/// A repository name GitHub would accept: letters, digits, '-', '_' and '.' (not '.'/'..').
+fn valid_repo_name(s: &str) -> std::result::Result<(), &'static str> {
+    if s.is_empty() {
+        return Err("repository name must not be empty");
+    }
+    if s == "." || s == ".." {
+        return Err("'.' and '..' are not valid repository names");
+    }
+    if !s
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    {
+        return Err("use only letters, digits, '-', '_' and '.'");
+    }
+    Ok(())
+}
+
+/// Guided "new repository" flow: create a repo locally and, with `gh`, on the account's host too.
+/// Everything is prompted first; nothing touches disk until the final confirmation, so backing out
+/// (to clone instead, say) leaves no trace. Ok(false) means it was cancelled.
+fn run_init(cfg: &Config) -> Result<bool> {
+    let Some(name) = pick_profile(cfg, "Owner account", cfg.default.as_deref())? else {
+        return Ok(false);
+    };
+    let p = cfg.get(&name)?.clone();
+
+    let owner = input(
+        "Owner (user or organization)",
+        p.username.as_deref().unwrap_or(""),
+        false,
+    )?;
+    let repo = loop {
+        let r = input("Repository name", "", false)?;
+        match valid_repo_name(&r) {
+            Ok(()) => break r,
+            Err(e) => eprintln!("{}", crate::ui::fail(e)),
+        }
+    };
+    let branch = input("Default branch", "main", false)?;
+    let Some(conn) = select("Connection", &["SSH".into(), "HTTPS".into()], 0)? else {
+        return Ok(false);
+    };
+    let ssh = conn == 0;
+    let readme = confirm("Add a README and initial commit?", true)?;
+
+    // Offer to create the repository on the host, when gh is logged in to this account.
+    let acc = gh::available().then(|| gh::account_for(&p)).flatten();
+    let (create_remote, private) = match &acc {
+        Some(a) if confirm(&format!("Create {owner}/{repo} on {} now with gh?", a.host), true)? => {
+            let Some(v) = select("Visibility", &["Private".into(), "Public".into()], 0)? else {
+                return Ok(false);
+            };
+            (true, v == 0)
+        }
+        _ => (false, true),
+    };
+
+    let slug = format!("{owner}/{repo}");
+    let url = if ssh {
+        git::ssh_url(&p, &slug)
+    } else {
+        git::https_url(&p, &slug)
+    };
+    let dir = std::env::current_dir()?.join(&repo);
+    if dir.exists() && dir.read_dir().is_ok_and(|mut d| d.next().is_some()) {
+        bail!("{} already exists and is not empty", dir.display());
+    }
+
+    println!("\n{}", crate::ui::heading("New repository"));
+    println!("  {:<11}{}", "repo", crate::ui::bold(&slug));
+    println!("  {:<11}{branch}", "branch");
+    println!("  {:<11}{url}", "origin");
+    println!(
+        "  {:<11}{}",
+        "identity",
+        crate::ui::dim(format!("{} <{}>", p.name, p.email))
+    );
+    println!(
+        "  {:<11}{}",
+        "on github",
+        if create_remote {
+            format!("yes ({})", if private { "private" } else { "public" })
+        } else if acc.is_some() {
+            "no (local only)".into()
+        } else {
+            "no (gh not available)".into()
+        }
+    );
+    if !confirm("Proceed?", true)? {
+        return Ok(false);
+    }
+
+    let dir_str = dir.to_string_lossy().to_string();
+    git::run(None, &["init", "-b", branch.as_str(), dir_str.as_str()])?;
+    git::apply_profile(Some(&dir), &name, &p, cfg)?;
+    git::run(Some(&dir), &["remote", "add", "origin", url.as_str()])?;
+    let mut committed = false;
+    if readme {
+        fs::write(dir.join("README.md"), format!("# {repo}\n"))
+            .with_context(|| format!("writing {}", dir.join("README.md").display()))?;
+        git::run(Some(&dir), &["add", "-A"])?;
+        git::run(Some(&dir), &["commit", "-m", "Initial commit"])?;
+        committed = true;
+    }
+    println!(
+        "{}",
+        crate::ui::ok(format!(
+            "Initialized {} as {}",
+            dir.display(),
+            crate::ui::badge(cfg, &name)
+        ))
+    );
+
+    if create_remote && let Some(a) = &acc {
+        match gh::create_repo(a, &slug, private)? {
+            gh::Created::Ok => println!("{}", crate::ui::ok(format!("Created {slug} on {}", a.host))),
+            gh::Created::Exists => {
+                println!(
+                    "{}",
+                    crate::ui::warn(format!("{slug} already exists on {}; using it", a.host))
+                )
+            }
+        }
+        if committed {
+            git::passthrough(&["-C", dir_str.as_str(), "push", "-u", "origin", branch.as_str()])?;
+        } else {
+            println!("{}", crate::ui::dim("Commit something, then push with `gg push`."));
+        }
+    } else if !create_remote {
+        println!(
+            "{}",
+            crate::ui::dim(format!("Create {slug} on {}, then push with `gg push`.", p.hostname))
+        );
+    }
+
+    if offer_switch(&dir)? {
+        std::env::set_current_dir(&dir)?;
+        SWITCHED.store(true, Ordering::SeqCst);
+        println!(
+            "{}",
+            crate::ui::dim("gg now works in this repository; leaving gg opens a shell here.")
+        );
+    }
+    Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repo_name_rules() {
+        for ok in ["gg", "my-repo", "my_repo.rs", "v2", "a.b-c_d"] {
+            assert!(valid_repo_name(ok).is_ok(), "{ok}");
+        }
+        for bad in ["", ".", "..", "my repo", "owner/repo", "a:b", "x/"] {
+            assert!(valid_repo_name(bad).is_err(), "{bad}");
+        }
+    }
 }

@@ -4,6 +4,15 @@ All notable changes to gg are documented here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+### Added
+
+- Starting a repository from the dashboard. When you open `gg` outside a Git repository, the left column becomes a *New repository* menu: *Init* creates one and *Clone* clones one. *Init* walks through owner account, repository name, default branch (`main`), connection (SSH or HTTPS) and, when `gh` is logged in to the account, offers to create the repository on the host too (`gh repo create`, falling back to local-only setup otherwise). Nothing touches disk until a final confirmation, so backing out to clone instead leaves no trace.
+- The dashboard header shows the running version, and a `↑ vX.Y.Z available` note when the once-a-day update check has found a newer release.
+
+### Changed
+
+- The dashboard footer is pinned to the bottom of the terminal.
+
 ## [0.2.0] - 2026-11-26
 
 ### Added
