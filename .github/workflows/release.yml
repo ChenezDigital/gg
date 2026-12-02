@@ -2,6 +2,7 @@
 # release: the shared release workflow in github.com/ChenezDigital/build-tools, set up by build-tools.toml. gg's
 # updater (src/update.rs) reads exactly the names it gives: gg-<target>.tar.gz (.zip on Windows) holding
 # gg-<target>/gg, and its .sha256, plus SHA256SUMS.
+# macOS is added to the release later by macos.yml ([release] macos = "nightly" in build-tools.toml).
 #
 #   git tag -a v0.3.0 -m "gg v0.3.0" && git push origin v0.3.0
 #
