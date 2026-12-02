@@ -63,6 +63,13 @@ enum Cmd {
     /// Manage SSH keys and ~/.ssh/config host aliases
     #[command(subcommand)]
     Ssh(SshCmd),
+    /// Run `gh pr` as the GitHub account of the repository's profile, e.g. `gg pr --fill`, `gg pr list` [default: create]
+    #[command(disable_help_flag = true)]
+    Pr {
+        /// `gh pr` subcommand and arguments; with none, or only flags, `create`
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// Guided setup: import existing ~/.ssh/config hosts, create profiles, keys and SSH aliases
     Setup,
     /// Print shell completions, e.g. `gg completions bash > ~/.local/share/bash-completion/completions/gg`
@@ -243,6 +250,14 @@ fn run(cli: Cli) -> Result<i32> {
             SshCmd::Pubkey { profile } => ssh::print_public_key(cfg.get(&profile)?)?,
             SshCmd::Test { profile } => return commands::ssh_test(&cfg, profile.as_deref()),
         },
+        Cmd::Pr { args } => {
+            // `gg pr --help` is gg's help; `gg pr create --help` goes on to gh.
+            if matches!(args.as_slice(), [a] if a == "-h" || a == "--help") {
+                Cli::command().find_subcommand_mut("pr").unwrap().print_help()?;
+                return Ok(0);
+            }
+            return commands::pr(&cfg, &args);
+        }
         Cmd::Setup => interactive::setup(&mut cfg)?,
         Cmd::Completions { shell } => {
             clap_complete::generate(shell, &mut Cli::command(), "gg", &mut std::io::stdout());

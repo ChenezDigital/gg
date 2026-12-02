@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 
 use crate::config::{Config, Profile, validate_profile_name};
 use crate::{git, interactive, ssh, ui};
@@ -635,9 +635,101 @@ pub fn git_passthrough(cfg: &Config, args: &[String]) -> Result<i32> {
     git::passthrough(args)
 }
 
+/// `gg pr` arguments as `gh pr` arguments: none, or only flags, mean `create`.
+pub fn pr_args(args: &[String]) -> Vec<String> {
+    let mut out = vec!["pr".to_string()];
+    if args.first().is_none_or(|a| a.starts_with('-')) {
+        out.push("create".into());
+    }
+    out.extend(args.iter().cloned());
+    out
+}
+
+/// The profile a remote URL authenticates as, and the repository as `gh` names it
+/// (`HOST/OWNER/REPO`, with an SSH alias turned back into the profile's real host).
+pub fn gh_repo_of<'a>(cfg: &'a Config, url: &str) -> Option<(Option<&'a String>, String)> {
+    let r = git::parse_remote(url)?;
+    let path = r.path.strip_suffix(".git").unwrap_or(&r.path);
+    match cfg.profile_by_alias(&r.host) {
+        Some((name, p)) => Some((Some(name), format!("{}/{path}", p.hostname))),
+        None => Some((None, format!("{}/{path}", r.host))),
+    }
+}
+
+/// `gg pr ...`: runs `gh pr ...` as the GitHub account of the profile the repository's remote
+/// authenticates as (`origin`, else the first remote), whichever account `gh` has active.
+pub fn pr(cfg: &Config, args: &[String]) -> Result<i32> {
+    require_repo()?;
+    if !crate::gh::available() {
+        bail!("`gg pr` needs the GitHub CLI (gh): https://cli.github.com");
+    }
+    let remotes = git::remotes(None);
+    let remote = remotes.iter().find(|r| *r == "origin").or(remotes.first());
+    let found = remote
+        .and_then(|r| git::get(None, &["remote", "get-url", r]))
+        .and_then(|u| gh_repo_of(cfg, &u));
+    let (via, repo) = match found {
+        Some((via, repo)) => (via.cloned(), Some(repo)),
+        None => (None, None),
+    };
+    let (name, p) = match via {
+        Some(n) => (n.clone(), cfg.get(&n)?),
+        None => repo_profile(cfg, None)?,
+    };
+    let Some(login) = p.username.as_deref() else {
+        bail!(
+            "profile '{name}' has no GitHub username, so gg can't tell which gh account to use.\n\
+             Set it with `gg profile edit {name} --username <login>`."
+        );
+    };
+    let acc = match crate::gh::account_for(p) {
+        Some(acc) => acc,
+        None => {
+            let ask = format!("gh is not logged in as {login} on {}. Log in now?", p.hostname);
+            if !interactive::is_tty() || !interactive::confirm(&ask, true)? {
+                bail!(
+                    "gh is not logged in as {login} on {}; run `gh auth login --hostname {}`",
+                    p.hostname,
+                    p.hostname
+                );
+            }
+            crate::gh::login(&p.hostname)?;
+            crate::gh::account_for(p)
+                .with_context(|| format!("gh logged in, but not as {login}; sign in to that account and try again"))?
+        }
+    };
+    eprintln!("{}", ui::dim(format!("gg: gh as {login} ({name})")));
+    crate::gh::run_as(&acc, &pr_args(args), repo.as_deref())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pr_defaults_to_create() {
+        assert_eq!(pr_args(&[]), s(&["pr", "create"]));
+        assert_eq!(pr_args(&s(&["--fill"])), s(&["pr", "create", "--fill"]));
+        assert_eq!(
+            pr_args(&s(&["list", "--state", "all"])),
+            s(&["pr", "list", "--state", "all"])
+        );
+    }
+
+    #[test]
+    fn gh_repo_from_alias_remote() {
+        let mut cfg = Config::default();
+        let mut p = Profile::with_defaults("work");
+        p.ssh_alias = "github-work".into();
+        cfg.profiles.insert("work".into(), p);
+        let (via, repo) = gh_repo_of(&cfg, "git@github-work:Acme/app.git").unwrap();
+        assert_eq!(via.map(String::as_str), Some("work"));
+        assert_eq!(repo, "github.com/Acme/app");
+        let (via, repo) = gh_repo_of(&cfg, "https://github.com/Acme/app").unwrap();
+        assert!(via.is_none());
+        assert_eq!(repo, "github.com/Acme/app");
+        assert!(gh_repo_of(&cfg, "/local/path").is_none());
+    }
 
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()

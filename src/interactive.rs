@@ -233,7 +233,7 @@ fn input(label: &str, default: &str, allow_empty: bool) -> Result<String> {
     Ok(prompt(|| i.interact_text())?.trim().to_string())
 }
 
-fn confirm(label: &str, default: bool) -> Result<bool> {
+pub fn confirm(label: &str, default: bool) -> Result<bool> {
     prompt(|| {
         Confirm::with_theme(&theme())
             .with_prompt(label)

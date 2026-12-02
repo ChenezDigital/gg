@@ -14,6 +14,7 @@
 - `gg clone owner/repo` clones through your default account's SSH key and configures the repository.
 - `gg use work` switches the current repository to another account.
 - `gg ssh …` generates keys, maintains `~/.ssh/config` aliases and tests which account a key logs in as.
+- `gg pr` opens a pull request with `gh`, signed in as the repository's account.
 - Every other command goes to Git: `gg commit`, `gg push`, `gg log`, …
 
 ## Install
