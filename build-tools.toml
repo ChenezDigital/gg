@@ -22,6 +22,11 @@ msrv = "1.88"
 # gg is a CLI with no system dependencies; install nothing (build-tools' default is eframe's GUI packages).
 linux-packages = ""
 
+[release]
+# The tag's release has Linux and Windows; .github/workflows/macos.yml adds macOS the same night (the macOS runners
+# are the slowest, and arm64 ones are often unavailable).
+macos = "nightly"
+
 [security]
 # Licenses the dependency review lets a pull request bring in; kept in sync with deny.toml [licenses].allow.
 allow-licenses = "MIT, Apache-2.0, Apache-2.0 WITH LLVM-exception, MPL-2.0, Unicode-3.0, Zlib"
