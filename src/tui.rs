@@ -491,7 +491,7 @@ fn repo_lines(app: &App) -> Vec<Line<'static>> {
         return vec![
             Line::from("Not inside a Git repository".bold()),
             Line::from(vec!["new clones use ".dark_gray(), default_span(&app.cfg)]),
-            Line::from("cd into a repository or press o to clone".dark_gray()),
+            Line::from("press i to init or o to clone, or cd into a repository".dark_gray()),
         ];
     };
     let g = ui::glyphs();
