@@ -4,6 +4,14 @@ All notable changes to gg are documented here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+### Changed
+
+- The dashboard's Repository and Profiles panes are laid out in aligned columns: Repository rows carry a `repo` / `user` / remote-name label, and Profiles lines up name, key status and GitHub user.
+
+### Fixed
+
+- Profile colors and yellow highlights are readable in Windows PowerShell 5.1, whose console remaps dark magenta to its blue background and dark yellow to near-white. The default profile was invisible there. gg now uses the bright color variants.
+
 ## [0.3.0] - 2026-12-02
 
 ### Added
