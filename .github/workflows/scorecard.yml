@@ -1,6 +1,9 @@
 # OpenSSF Scorecard: rates supply-chain practices (pinned actions, token permissions,
 # branch protection, signed releases, ...). Results appear under Security > Code scanning
 # and at https://scorecard.dev/viewer/?uri=github.com/ChenezDigital/gg
+#
+# Disabled until the repository variable GG_WORKFLOWS is set to "enabled"
+# (Settings › Secrets and variables › Actions › Variables).
 name: Scorecard
 
 on:
@@ -16,6 +19,7 @@ permissions: read-all
 jobs:
   analysis:
     name: Scorecard analysis
+    if: vars.GG_WORKFLOWS == 'enabled'
     runs-on: ubuntu-24.04
     permissions:
       security-events: write
