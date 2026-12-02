@@ -60,6 +60,13 @@ impl Profile {
         if self.ssh_key.trim().is_empty() {
             bail!("SSH key path must not be empty");
         }
+        if self.key_path().parent().is_none_or(|d| d.as_os_str().is_empty()) {
+            bail!(
+                "SSH key path '{}' has no directory; use a full path, e.g. ~/.ssh/{}",
+                self.ssh_key,
+                self.ssh_key.trim()
+            );
+        }
         Ok(())
     }
 }
@@ -219,5 +226,10 @@ mod tests {
         assert!(p.validate().is_ok());
         p.ssh_alias = "a:b".into();
         assert!(p.validate().is_err());
+        p.ssh_alias = "github-x".into();
+        p.ssh_key = "github_x".into();
+        assert!(p.validate().is_err());
+        p.ssh_key = "~/.ssh/github_x".into();
+        assert!(p.validate().is_ok());
     }
 }
