@@ -275,6 +275,32 @@ pub fn add_key(acc: &Account, pub_key: &Path, title: &str) -> Result<Upload> {
     bail!("gh ssh-key add failed: {}", err.trim())
 }
 
+pub enum Created {
+    Ok,
+    /// A repository with that name already exists on the account.
+    Exists,
+}
+
+/// Creates an empty repository on the account with `gh repo create <owner>/<repo>`, using that
+/// account's own login. `slug` is `owner/repo`. The default `gh auth login` token carries the
+/// `repo` scope, so no extra scope grant is usually needed.
+pub fn create_repo(acc: &Account, slug: &str, private: bool) -> Result<Created> {
+    let visibility = if private { "--private" } else { "--public" };
+    let out = gh_as(acc)?
+        .args(["repo", "create", slug, visibility])
+        .stdin(Stdio::null())
+        .output()
+        .context("failed to run gh")?;
+    let err = String::from_utf8_lossy(&out.stderr);
+    if out.status.success() {
+        return Ok(Created::Ok);
+    }
+    if err.contains("already exists") || err.contains("Name already exists") {
+        return Ok(Created::Exists);
+    }
+    bail!("gh repo create failed: {}", err.trim())
+}
+
 fn switch(host: &str, user: &str) -> Result<()> {
     let ok = gh_cmd()
         .args(["auth", "switch", "--hostname", host, "--user", user])

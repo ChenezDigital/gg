@@ -76,6 +76,11 @@ pub fn ssh_url(profile: &Profile, path: &str) -> String {
     format!("git@{}:{}", profile.ssh_alias, path)
 }
 
+/// An HTTPS clone URL on the profile's real host, e.g. `https://github.com/owner/repo.git`.
+pub fn https_url(profile: &Profile, path: &str) -> String {
+    format!("https://{}/{}.git", profile.hostname, path.trim_end_matches(".git"))
+}
+
 /// Rewrites a URL so it goes through `profile`'s SSH alias. Returns None when the
 /// URL points to a host this profile does not handle.
 pub fn rewrite_url(url: &str, profile: &Profile, cfg: &Config) -> Option<String> {
@@ -245,6 +250,24 @@ mod tests {
         assert_eq!(rewrite_url("git@github-personal:octocat/hello-world.git", &p, &c), want);
         assert_eq!(rewrite_url("git@gitlab.com:octocat/hello-world.git", &p, &c), None);
         assert_eq!(rewrite_url("/srv/repo.git", &p, &c), None);
+    }
+
+    #[test]
+    fn builds_urls() {
+        let (_, p) = cfg();
+        assert_eq!(
+            ssh_url(&p, "octocat/hello-world"),
+            "git@github-personal:octocat/hello-world"
+        );
+        assert_eq!(
+            https_url(&p, "octocat/hello-world"),
+            "https://github.com/octocat/hello-world.git"
+        );
+        // A trailing .git is not doubled.
+        assert_eq!(
+            https_url(&p, "octocat/hello-world.git"),
+            "https://github.com/octocat/hello-world.git"
+        );
     }
 
     #[test]

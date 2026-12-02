@@ -369,6 +369,14 @@ fn cache_path() -> Option<PathBuf> {
     dirs::cache_dir().map(|d| d.join("gg").join("latest-version"))
 }
 
+/// The newest release from the once-a-day cache, if a check has recorded one and it is newer than
+/// the running build. Reads only the local cache — never the network — so it is cheap to call from
+/// the dashboard. Returns None when no check has run yet or the build is already current.
+pub fn cached_update() -> Option<Version> {
+    let latest = read_cache(&cache_path()?)?.1?;
+    is_newer(latest, CURRENT).then_some(latest)
+}
+
 /// Cache format: `<unix time of the last check> <latest version or ->`.
 fn read_cache(path: &Path) -> Option<(u64, Option<Version>)> {
     let text = fs::read_to_string(path).ok()?;
