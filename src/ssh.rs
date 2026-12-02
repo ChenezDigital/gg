@@ -329,7 +329,7 @@ pub fn keygen(profile: &Profile, no_passphrase: bool) -> Result<()> {
     if key.exists() {
         bail!("{} already exists; refusing to overwrite it", key.display());
     }
-    if let Some(dir) = key.parent()
+    if let Some(dir) = key.parent().filter(|d| !d.as_os_str().is_empty())
         && !dir.exists()
     {
         fs::create_dir_all(dir)?;
