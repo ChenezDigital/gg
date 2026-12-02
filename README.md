@@ -8,6 +8,8 @@
 
 `gg` manages several Git accounts on one machine, such as a personal and a work GitHub account. Each **profile** pairs a commit identity (`user.name`/`user.email`) with an SSH host alias and key, so every repository commits *and* authenticates as the right account.
 
+![The gg dashboard — a two-column terminal UI showing profiles, the current repository's status, and one-key Git and account actions](docs/img/dashboard.png)
+
 - `gg` opens a full-screen dashboard (arrow keys, two columns, one-key shortcuts).
 - `gg clone owner/repo` clones through your default account's SSH key and configures the repository.
 - `gg use work` switches the current repository to another account.
