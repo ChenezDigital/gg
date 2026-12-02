@@ -1,4 +1,6 @@
 # Runs the cargo-fuzz (libFuzzer) targets in fuzz/. Short runs on every change, longer runs weekly.
+# gg-specific (build-tools has no fuzz workflow). Disabled until the repository variable GG_WORKFLOWS
+# is set to "enabled" (Settings › Secrets and variables › Actions › Variables).
 name: Fuzz
 
 on:
@@ -22,6 +24,7 @@ env:
 jobs:
   fuzz:
     name: Fuzz (${{ matrix.target }})
+    if: vars.GG_WORKFLOWS == 'enabled'
     runs-on: ubuntu-24.04
     permissions:
       contents: read

@@ -1,3 +1,5 @@
+# Written by render-install.py in github.com/ChenezDigital/build-tools from build-tools.toml: change those, then
+# run it again, rather than editing this file.
 # gg installer for Windows (x86_64 / ARM64). Works in Windows PowerShell 5.1 and PowerShell 7+.
 #
 #   irm https://raw.githubusercontent.com/ChenezDigital/gg/main/install.ps1 | iex
@@ -8,6 +10,9 @@
 #   GG_REPO            GitHub repository to download from (default: ChenezDigital/gg)
 #   GG_BASE_URL        download base URL; overrides GG_REPO/GG_VERSION (mirrors, testing)
 #   GG_NO_MODIFY_PATH  set to 1 to leave the user PATH alone
+#   GG_NO_SHORTCUT     set to 1 to skip the Start Menu shortcut
+#
+# Installing again updates gg in place; gg also updates itself from the same releases.
 
 # Everything runs in a child scope: `irm | iex` executes in the caller's session, so preferences set
 # here must not leak into it, and errors use `throw` because `exit` would close the caller's window.
@@ -107,15 +112,28 @@
             Move-Item -LiteralPath $dest -Destination "$dest.old" -Force
         }
         Copy-Item -LiteralPath $newExe -Destination $dest -Force
+        # Still in use when gg is running; gg removes it on its next start.
         Remove-Item -LiteralPath "$dest.old" -Force -ErrorAction SilentlyContinue
-
-        $completions = Join-Path $src 'completions'
-        if (Test-Path -LiteralPath $completions) {
-            Copy-Item -Path $completions -Destination $installDir -Recurse -Force
+        foreach ($doc in @('LICENSE-MIT', 'LICENSE-APACHE', 'README.md')) {
+            $file = Join-Path $src $doc
+            if (Test-Path -LiteralPath $file) { Copy-Item -LiteralPath $file -Destination $installDir -Force }
         }
 
-        $installed = (& $dest --version) -join ' '
+        # The release program is a windowed app: run it through a pipe so its version line comes back.
+        $installed = (& $dest --version | Out-String).Trim()
         Say "installed $installed to $dest"
+
+        if ((Get-Setting 'GG_NO_SHORTCUT' '') -in @('', '0')) {
+            $programs = [Environment]::GetFolderPath('Programs')
+            $link = Join-Path $programs 'gg.lnk'
+            $shell = New-Object -ComObject WScript.Shell
+            $shortcut = $shell.CreateShortcut($link)
+            $shortcut.TargetPath = $dest
+            $shortcut.WorkingDirectory = $installDir
+            $shortcut.Description = 'Switch between Git accounts (commit identity + SSH key) and run git with the right one'
+            $shortcut.Save()
+            Say "added gg to the Start Menu ($link)"
+        }
 
         $onPath = $false
         foreach ($dir in ($env:Path -split ';')) {
@@ -137,13 +155,10 @@
                 }
                 $env:Path = $env:Path.TrimEnd(';') + ";$installDir"
             } else {
-                Say "$installDir is not on PATH; add it to run gg by name"
+                Say "$installDir is not on PATH; add it to start gg from a terminal"
             }
         }
 
-        Say 'next: run `gg setup`'
-        Say 'tab completion: add this line to your $PROFILE:'
-        Write-Host '    gg completions powershell | Out-String | Invoke-Expression'
     } finally {
         Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
     }

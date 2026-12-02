@@ -1,0 +1,27 @@
+# What the shared workflows and scripts in github.com/ChenezDigital/build-tools need to know about gg: the release
+# workflow builds and packages from it, the CI workflow tests the install scripts with it, and render-install.py
+# writes install.sh and install.ps1 from it. See build-tools' README.
+
+[app]
+name = "gg"
+# The program's file name, and the start of every release file's name (gg-<target>.tar.gz, ...). The updater in
+# src/update.rs looks for exactly these.
+bin = "gg"
+repo = "ChenezDigital/gg"
+description = "Switch between Git accounts (commit identity + SSH key) and run git with the right one"
+# The install scripts' settings are GG_VERSION, GG_INSTALL_DIR, ...
+env-prefix = "GG"
+# Beside the program in every archive.
+docs = ["LICENSE", "README.md"]
+changelog = "CHANGELOG.md"
+
+[rust]
+msrv = "1.88"
+
+[ci]
+# gg is a CLI with no system dependencies; install nothing (build-tools' default is eframe's GUI packages).
+linux-packages = ""
+
+[security]
+# Licenses the dependency review lets a pull request bring in; kept in sync with deny.toml [licenses].allow.
+allow-licenses = "MIT, Apache-2.0, Apache-2.0 WITH LLVM-exception, MPL-2.0, Unicode-3.0, Zlib"
