@@ -247,7 +247,7 @@ pub fn ensure_ssh_dir() -> Result<PathBuf> {
 /// Writes missing Host aliases for all profiles into ~/.ssh/config (backing it up first),
 /// reporting every alias.
 pub fn sync(cfg: &Config) -> Result<()> {
-    write_sync(cfg, true)
+    write_sync(cfg, true, false)
 }
 
 /// Brings ~/.ssh/config in line with the profiles without asking. Runs on every `gg` start and
@@ -255,12 +255,23 @@ pub fn sync(cfg: &Config) -> Result<()> {
 /// stale. `report_existing` also lists aliases you defined yourself, with any mismatch.
 /// Failures are warnings: an unwritable ~/.ssh must not break unrelated commands.
 pub fn auto_sync(cfg: &Config, report_existing: bool) {
-    if let Err(e) = write_sync(cfg, report_existing) {
+    if let Err(e) = write_sync(cfg, report_existing, false) {
         eprintln!("{}", ui::warn(format!("could not update the SSH config: {e:#}")));
     }
 }
 
-fn write_sync(cfg: &Config, verbose: bool) -> Result<()> {
+/// [`auto_sync`] after `gg profile remove`, which may remove the last profile on purpose: then
+/// its managed host goes too, where an empty config otherwise leaves ~/.ssh/config alone.
+pub fn sync_after_remove(cfg: &Config) {
+    if let Err(e) = write_sync(cfg, false, true) {
+        eprintln!("{}", ui::warn(format!("could not update the SSH config: {e:#}")));
+    }
+}
+
+/// `allow_empty`: a config without profiles may remove every managed host. Otherwise it leaves
+/// ~/.ssh/config as it is: such a config is more likely the wrong file (a `GG_CONFIG` pointing
+/// elsewhere, a fresh machine) than a wish to drop the hosts of profiles it has never seen.
+fn write_sync(cfg: &Config, verbose: bool, allow_empty: bool) -> Result<()> {
     let path = config_file()?;
     let old = match fs::read_to_string(&path) {
         Ok(s) => Some(s),
@@ -269,6 +280,20 @@ fn write_sync(cfg: &Config, verbose: bool) -> Result<()> {
     };
     let plan = plan_sync(old.as_deref().unwrap_or(""), cfg);
     if !verbose && plan.content == old.as_deref().unwrap_or("") {
+        return Ok(());
+    }
+    if cfg.profiles.is_empty() && !allow_empty {
+        if plan.content != old.as_deref().unwrap_or("") {
+            let config =
+                crate::config::config_path().map_or_else(|_| "the config file".into(), |p| p.display().to_string());
+            eprintln!(
+                "{}",
+                ui::warn(format!(
+                    "left gg's hosts in {} alone: {config} has no profiles (is GG_CONFIG pointing at the right file?)",
+                    path.display()
+                ))
+            );
+        }
         return Ok(());
     }
     ensure_ssh_dir()?;
