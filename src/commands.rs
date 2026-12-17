@@ -515,7 +515,8 @@ pub fn profile_add(cfg: &mut Config, name: &str, fields: &ProfileFields) -> Resu
     };
     fields.apply(&mut p);
     if prompting {
-        p = interactive::prompt_profile(name, p)?;
+        (_, p) = interactive::profile_form(cfg, interactive::ProfileName::Given(name), p)?
+            .ok_or_else(interactive::cancelled)?;
     }
     profile_insert(cfg, name, p)
 }
@@ -552,7 +553,8 @@ fn next_steps(name: &str, p: &Profile) {
 pub fn profile_edit(cfg: &mut Config, name: &str, fields: &ProfileFields) -> Result<()> {
     let mut p = cfg.get(name)?.clone();
     if fields.is_empty() {
-        p = interactive::prompt_profile(name, p)?;
+        (_, p) = interactive::profile_form(cfg, interactive::ProfileName::Editing(name), p)?
+            .ok_or_else(interactive::cancelled)?;
     } else {
         fields.apply(&mut p);
     }

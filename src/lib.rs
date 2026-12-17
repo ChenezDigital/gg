@@ -3,6 +3,7 @@
 
 pub mod commands;
 pub mod config;
+pub mod form;
 pub mod gh;
 pub mod git;
 pub mod interactive;

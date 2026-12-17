@@ -46,29 +46,50 @@ impl Profile {
     }
 
     pub fn validate(&self) -> Result<()> {
-        if self.name.trim().is_empty() {
-            bail!("author name must not be empty");
-        }
-        if !self.email.contains('@') {
-            bail!("'{}' is not a valid email", self.email);
-        }
-        for (what, v) in [("hostname", &self.hostname), ("SSH alias", &self.ssh_alias)] {
-            if v.is_empty() || v.contains(char::is_whitespace) || v.contains(['/', ':', '@']) {
-                bail!("invalid {what} '{v}'");
-            }
-        }
-        if self.ssh_key.trim().is_empty() {
-            bail!("SSH key path must not be empty");
-        }
-        if self.key_path().parent().is_none_or(|d| d.as_os_str().is_empty()) {
-            bail!(
-                "SSH key path '{}' has no directory; use a full path, e.g. ~/.ssh/{}",
-                self.ssh_key,
-                self.ssh_key.trim()
-            );
-        }
-        Ok(())
+        check_author(&self.name)
+            .and_then(|()| check_email(&self.email))
+            .and_then(|()| check_host_name("hostname", &self.hostname))
+            .and_then(|()| check_host_name("SSH alias", &self.ssh_alias))
+            .and_then(|()| check_key_path(&self.ssh_key))
+            .map_err(|e| anyhow::anyhow!(e))
     }
+}
+
+// One check per profile field, so a form can show each error beside its field.
+
+pub fn check_author(v: &str) -> std::result::Result<(), String> {
+    if v.trim().is_empty() {
+        return Err("author name must not be empty".into());
+    }
+    Ok(())
+}
+
+pub fn check_email(v: &str) -> std::result::Result<(), String> {
+    if !v.contains('@') {
+        return Err(format!("'{v}' is not a valid email"));
+    }
+    Ok(())
+}
+
+/// A hostname or SSH alias: one word, without '/', ':' or '@'.
+pub fn check_host_name(what: &str, v: &str) -> std::result::Result<(), String> {
+    if v.is_empty() || v.contains(char::is_whitespace) || v.contains(['/', ':', '@']) {
+        return Err(format!("invalid {what} '{v}'"));
+    }
+    Ok(())
+}
+
+pub fn check_key_path(v: &str) -> std::result::Result<(), String> {
+    if v.trim().is_empty() {
+        return Err("SSH key path must not be empty".into());
+    }
+    if expand_tilde(v).parent().is_none_or(|d| d.as_os_str().is_empty()) {
+        return Err(format!(
+            "SSH key path '{v}' has no directory; use a full path, e.g. ~/.ssh/{}",
+            v.trim()
+        ));
+    }
+    Ok(())
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -85,7 +106,7 @@ pub struct Config {
 /// `$GG_CONFIG`, else `$XDG_CONFIG_HOME/gg/config.toml`, else `~/.config/gg/config.toml`
 /// (also on macOS, matching most command-line tools there).
 pub fn config_path() -> Result<PathBuf> {
-    if let Some(p) = std::env::var_os("GG_CONFIG") {
+    if let Some(p) = std::env::var_os("GG_CONFIG").filter(|p| !p.is_empty()) {
         return Ok(p.into());
     }
     let dir = std::env::var_os("XDG_CONFIG_HOME")
@@ -119,9 +140,23 @@ pub fn expand_tilde(p: &str) -> PathBuf {
     PathBuf::from(p)
 }
 
+/// `path` with the home directory written as `~`, for showing it.
+pub fn tilde(path: &std::path::Path) -> String {
+    match home_dir().and_then(|h| path.strip_prefix(h).ok().map(|r| r.to_path_buf())) {
+        Some(rest) => format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display()),
+        None => path.display().to_string(),
+    }
+}
+
 pub fn validate_profile_name(name: &str) -> Result<()> {
+    check_profile_name(name).map_err(|e| anyhow::anyhow!(e))
+}
+
+pub fn check_profile_name(name: &str) -> std::result::Result<(), String> {
     if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
-        bail!("profile name '{name}' may only contain letters, digits, '-' and '_'");
+        return Err(format!(
+            "profile name '{name}' may only contain letters, digits, '-' and '_'"
+        ));
     }
     Ok(())
 }

@@ -218,6 +218,8 @@ Once a day, `gg` checks for a newer release in a background process, so commands
 ! gg 0.2.0 is available (you have 0.1.0). Update with: gg self-update
 ```
 
+The dashboard starts the same daily check when it opens and shows `↑ v0.2.0 available: press l to update` in its title as soon as the check finds a release. Its *Update gg* item (`l`) runs `gg self-update`. The running dashboard keeps the old version, so the title then says to restart `gg`.
+
 The check only runs when the output is a terminal, never in CI (`CI` is set), and never for `gg self-update` or `gg completions`. It sends one unauthenticated request to `api.github.com` and nothing else. The result is cached in `~/.cache/gg/latest-version` (`~/Library/Caches/gg/` on macOS, `%LOCALAPPDATA%\gg\` on Windows). To turn it off, set `GG_NO_UPDATE_CHECK=1` or add `update_check = false` to `config.toml`.
 
 You can also get release emails by choosing **Watch → Custom → Releases** on the GitHub repository.

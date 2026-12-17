@@ -80,20 +80,23 @@ Run `gg` with no arguments in a terminal. If no profiles exist, it offers to run
 | | `a` / `e` / `x` | Add / edit / delete remote | `gg remote add/edit/delete` |
 | | `r` | Use profile here | `gg use` |
 | Accounts & SSH | `w` | Who am I | `gg whoami` |
-| | `o` | Clone | `gg clone` with prompts |
+| | `o` | Clone | `gg clone`, asked on one form |
 | | `f` | Default profile | `gg default` |
 | | `n` / `m` / `d` | Add / edit / remove profile | `gg profile …` |
 | | `t` | Test | `gg ssh test` |
 | | `k` | Generate key | `gg ssh keygen` |
 | | `v` | Public key | `gg ssh pubkey` |
 | | `i` | Setup wizard | `gg setup` |
+| | `l` | Update gg | `gg self-update`; the title shows when a newer release is out ([update notice](installation.md#update-notice)) |
 | | `q` | Quit | |
 
 The Git column is disabled outside a repository.
 
 Actions run in the normal terminal, so their output and prompts look exactly like the CLI. When an action prints output, `gg` waits for a key, then returns to the dashboard with refreshed information.
 
-`Esc` or `Ctrl-C` inside a prompt cancels that action only and returns to the dashboard. Your terminal settings (echo, line mode, cursor) are restored after every action and on exit, even if a child program such as `ssh-keygen` is interrupted.
+Clone, Init and the profile actions ask everything on one form instead of one question at a time. Clone and Init show theirs over the dashboard. On a form, `Tab` or `↑`/`↓` move between fields, `←`/`→` or `Space` change a choice, `Enter` goes to the next field and, on the button, submits. Defaults are shown dimmed and used when a field is left empty, and each field is checked as you type once you've left it. Some answers fill in others: Clone's directory follows the repository, and Init's owner, `origin` URL and folder follow the account and name. Submitted forms leave a one-line summary of each answer in the terminal.
+
+`Esc` or `Ctrl-C` inside a prompt or form cancels that action only and returns to the dashboard. Your terminal settings (echo, line mode, cursor) are restored after every action and on exit, even if a child program such as `ssh-keygen` is interrupted.
 
 ## Command reference
 
@@ -148,13 +151,23 @@ gg clone [-p|--profile <profile>] <repo> [dir] [git clone options…]
 | Command | Description |
 |---|---|
 | `gg profile list` | All profiles; `★` marks the default |
-| `gg profile add <name> [fields]` | Creates a profile, prompting for anything not given (starting from a [`gh`](#github-cli) account if you pick one; given fields still win). Prints the next steps (keygen, test) |
-| `gg profile edit <name> [fields]` | Updates the given fields, or prompts for all fields if none are given |
+| `gg profile add <name> [fields]` | Creates a profile, asking for anything not given on one form (starting from a [`gh`](#github-cli) account if you pick one; given fields still win). Offers [keys already in `~/.ssh`](#existing-ssh-keys). Prints the next steps (keygen, test) |
+| `gg profile edit <name> [fields]` | Updates the given fields, or asks for all of them on one form if none are given |
 | `gg profile remove <name>` | Deletes the profile (keys and SSH config are kept) |
 
 Fields: `--author <name>`, `--email <email>`, `--username <login>`, `--hostname <host>` (default `github.com`), `--alias <ssh-alias>` (default `github-<name>`), `--key <path>` (default `~/.ssh/github_<name>`).
 
 Profile names may contain letters, digits, `-` and `_`. SSH aliases must be unique.
+
+#### Existing SSH keys
+
+When a profile is added or edited on a form, key pairs already in `~/.ssh` (a private key with its `.pub`) that no profile uses are offered in an *SSH key* field, so you can use one instead of generating a new key. Keys that seem to belong to the account are chosen to start with, best first:
+
+1. **On the account:** the key is one the account lists at `https://github.com/<username>.keys` (or `gitlab.com`). This is looked up only when the profile has no key yet and its username is known before the form opens (from a `gh` account, or the profile being edited).
+2. **Email:** the key's comment holds the profile's email, as `ssh-keygen -C <email>` (and `gg ssh keygen`) writes it.
+3. **Username:** the key's file name or comment holds the username (3 characters or more).
+
+The choice follows what you type in the email and username fields until you change it yourself. Choose *A new key, at the path below* to keep the key file path instead. A key that a `Host` in `~/.ssh/config` already uses is marked as such.
 
 ### SSH
 
@@ -171,7 +184,7 @@ Profile names may contain letters, digits, `-` and `_`. SSH aliases must be uniq
 
 1. Imports existing `Host` entries from `~/.ssh/config` that point to a key, offering them as profiles. If `gh` is logged in to accounts on that host, it asks which one the entry signs in as and fills in the details from it.
 2. Offers each [GitHub CLI](#github-cli) account that has no profile yet as a new profile.
-3. Asks for the author name and email of each profile, and lets you add more.
+3. Asks for each profile's details on one form, offering [keys already in `~/.ssh`](#existing-ssh-keys), and lets you add more. `Esc` on a form skips that profile.
 4. Sets the default profile.
 5. Offers to generate missing keys, and to add them to GitHub with `gh`.
 6. Adds missing SSH aliases to `~/.ssh/config` (with a backup).

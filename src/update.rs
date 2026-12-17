@@ -420,10 +420,26 @@ pub fn notify(config_enabled: bool) {
             ))
         );
     }
+    refresh_due(&path, cached);
+}
+
+/// Starts the once-a-day check for a new release in the background, if one is due, without
+/// printing anything. The dashboard calls it on start and reads the result with [`cached_update`].
+pub fn refresh_in_background(config_enabled: bool) {
+    if !notices_enabled(config_enabled) {
+        return;
+    }
+    if let Some(path) = cache_path() {
+        let cached = read_cache(&path);
+        refresh_due(&path, cached);
+    }
+}
+
+fn refresh_due(path: &Path, cached: Option<(u64, Option<Version>)>) {
     let now = now();
     if cached.is_none_or(|(t, _)| now.saturating_sub(t) >= CHECK_INTERVAL_SECS || t > now) {
         // Record the attempt first so an offline machine does not retry on every command.
-        write_cache(&path, now, known);
+        write_cache(path, now, cached.and_then(|(_, v)| v));
         spawn_background_check();
     }
 }

@@ -2,6 +2,7 @@
 
 use std::io::{self, Write};
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use anyhow::Result;
 use ratatui::DefaultTerminal;
@@ -14,7 +15,9 @@ use ratatui::widgets::{Block, BorderType, HighlightSpacing, List, ListItem, List
 
 use crate::commands::{self, RemoteState};
 use crate::config::Config;
+use crate::form::{self, Fields};
 use crate::interactive::{self, Action};
+use crate::update::{self, Version};
 use crate::{git, ui};
 
 // Bright variants on purpose: Windows PowerShell 5.1 remaps the console's DarkMagenta slot to its
@@ -170,6 +173,12 @@ const ACCOUNTS: &[Entry] = &[
         "Detect SSH hosts and create profiles step by step.",
         Action::Setup,
     ),
+    item(
+        'l',
+        "Update gg",
+        "Download and install the latest release of gg (gg self-update), checking its checksum first.",
+        Action::Update,
+    ),
     item('q', "Quit", "Leave gg.", Action::Quit),
 ];
 
@@ -248,6 +257,10 @@ struct App {
     col: usize,
     states: [ListState; 2],
     message: Option<Line<'static>>,
+    /// A newer release, as the once-a-day check last recorded it.
+    update: Option<Version>,
+    /// The release Update installed: it runs from the next start of gg.
+    updated_to: Option<Version>,
 }
 
 /// The two action columns. The left one depends on whether we're inside a repository: its Git
@@ -287,11 +300,14 @@ impl App {
             col,
             states,
             message: None,
+            update: update::cached_update(),
+            updated_to: None,
         })
     }
 
     fn refresh(&mut self) -> Result<()> {
         self.cfg = Config::load()?;
+        self.update = update::cached_update();
         let had_repo = self.repo.is_some();
         self.repo = RepoInfo::load(&self.cfg);
         if self.repo.is_some() && !had_repo {
@@ -357,6 +373,8 @@ impl App {
 
 pub fn run() -> Result<()> {
     let mut app = App::new()?;
+    // So a release shows up in the dashboard itself, not only after leaving it.
+    update::refresh_in_background(app.cfg.update_check != Some(false));
     interactive::DASHBOARD.store(true, Ordering::SeqCst);
     let original = interactive::save_tty();
     let mut terminal = ratatui::init();
@@ -370,6 +388,11 @@ pub fn run() -> Result<()> {
 fn event_loop(terminal: &mut DefaultTerminal, app: &mut App, original: Option<interactive::TtyState>) -> Result<()> {
     loop {
         terminal.draw(|f| draw(f, app))?;
+        // Wake up now and then to notice the background check finding a release.
+        if !event::poll(Duration::from_secs(2))? {
+            app.update = update::cached_update();
+            continue;
+        }
         let Event::Key(key) = event::read()? else { continue };
         if key.kind != KeyEventKind::Press {
             continue;
@@ -383,7 +406,22 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App, original: Option<in
             Some(Entry::Item { label, .. }) => *label,
             _ => "gg",
         };
-        run_suspended(terminal, app, action, label, original)?;
+        // Actions that start with a form (Clone, Init) ask it here, over the dashboard.
+        let given = match interactive::form_for(&app.cfg, action) {
+            None => None,
+            Some(Err(e)) => {
+                app.message = Some(failed(label, &e));
+                continue;
+            }
+            Some(Ok(f)) => match form::run_over(terminal, f, |frame| draw(frame, app))? {
+                Some(answers) => Some(answers),
+                None => {
+                    app.message = Some(cancelled(label));
+                    continue;
+                }
+            },
+        };
+        run_suspended(terminal, app, action, label, original, given)?;
     }
 }
 
@@ -428,13 +466,14 @@ fn run_suspended(
     action: Action,
     label: &str,
     original: Option<interactive::TtyState>,
+    given: Option<Fields>,
 ) -> Result<()> {
     terminal::disable_raw_mode()?;
     interactive::restore_tty(original);
     execute!(io::stdout(), terminal::LeaveAlternateScreen, cursor::Show)?;
     println!("{}\n", ui::banner(label));
 
-    let outcome = Config::load().and_then(|mut cfg| interactive::run_action(&mut cfg, action));
+    let outcome = Config::load().and_then(|mut cfg| interactive::run_action(&mut cfg, action, given));
     // Child programs (ssh-keygen, git, editors) may die mid-prompt with echo turned off.
     interactive::restore_tty(original);
     let pause = match &outcome {
@@ -464,19 +503,31 @@ fn run_suspended(
     terminal::enable_raw_mode()?;
     terminal.clear()?;
     app.refresh()?;
+    // self-update only succeeds with a newer release known by installing it.
+    if action == Action::Update && outcome.is_ok() && app.update.is_some() {
+        app.updated_to = app.update;
+    }
     let g = ui::glyphs();
     app.message = Some(match outcome {
         Ok(true) => Line::from(vec![
             format!(" {} ", g.check).green().bold(),
             Span::raw(format!("{label} finished")),
         ]),
-        Ok(false) => Line::from(vec![" · ".dark_gray(), format!("{label} cancelled").dark_gray()]),
-        Err(e) => Line::from(vec![
-            format!(" {} ", g.cross).red().bold(),
-            Span::raw(format!("{label}: {e:#}")),
-        ]),
+        Ok(false) => cancelled(label),
+        Err(e) => failed(label, &e),
     });
     Ok(())
+}
+
+fn cancelled(label: &str) -> Line<'static> {
+    Line::from(vec![" · ".dark_gray(), format!("{label} cancelled").dark_gray()])
+}
+
+fn failed(label: &str, e: &anyhow::Error) -> Line<'static> {
+    Line::from(vec![
+        format!(" {} ", ui::glyphs().cross).red().bold(),
+        Span::raw(format!("{label}: {e:#}")),
+    ])
 }
 
 fn pane(title: &str, focused: bool) -> Block<'static> {
@@ -617,10 +668,19 @@ fn list_widget(app: &App, col: usize, title: &str) -> List<'static> {
         .iter()
         .map(|e| match e {
             Entry::Header(h) => ListItem::new(Line::from(h.to_uppercase().dark_gray().bold())),
-            Entry::Item { key, label, .. } => ListItem::new(Line::from(vec![
-                Span::styled(format!(" {key} "), Style::new().fg(ACCENT).bold()),
-                Span::styled(label.to_string(), Style::new()),
-            ])),
+            Entry::Item { key, label, action, .. } => {
+                let mut spans = vec![
+                    Span::styled(format!(" {key} "), Style::new().fg(ACCENT).bold()),
+                    Span::styled(label.to_string(), Style::new()),
+                ];
+                if *action == Action::Update
+                    && app.updated_to.is_none()
+                    && let Some(v) = app.update
+                {
+                    spans.push(format!(" → v{v}").light_yellow().bold());
+                }
+                ListItem::new(Line::from(spans))
+            }
         })
         .collect();
     let highlight = if focused {
@@ -639,7 +699,7 @@ fn list_widget(app: &App, col: usize, title: &str) -> List<'static> {
         .highlight_spacing(HighlightSpacing::Always)
 }
 
-fn draw(f: &mut ratatui::Frame, app: &mut App) {
+fn draw(f: &mut ratatui::Frame, app: &App) {
     let repo = repo_lines(app);
     let profiles = profile_lines(app);
     let top_h = (repo.len().max(profiles.len()) as u16 + 2).clamp(4, 9);
@@ -670,21 +730,37 @@ fn draw(f: &mut ratatui::Frame, app: &mut App) {
         })
         .dark_gray(),
     ];
-    if let Some(latest) = crate::update::cached_update() {
-        title_spans.push(format!("  ↑ v{latest} available").light_yellow().bold());
+    if let Some(v) = app.updated_to {
+        title_spans.push(
+            format!("  {} updated to v{v}: restart gg to use it", ui::glyphs().check)
+                .green()
+                .bold(),
+        );
+    } else if let Some(latest) = app.update {
+        title_spans.push(
+            format!("  ↑ v{latest} available: press l to update")
+                .light_yellow()
+                .bold(),
+        );
     }
     f.render_widget(Line::from(title_spans), title);
 
     let [repo_area, prof_area] =
         Layout::horizontal([Constraint::Percentage(55), Constraint::Percentage(45)]).areas(top);
     f.render_widget(Paragraph::new(repo).block(pane("Repository", false)), repo_area);
-    f.render_widget(Paragraph::new(profiles).block(pane("Profiles", false)), prof_area);
+    let config = crate::config::config_path()
+        .map(|p| crate::config::tilde(&p))
+        .unwrap_or_default();
+    let prof_block =
+        pane("Profiles", false).title_bottom(Line::from(format!(" {config} ")).dark_gray().right_aligned());
+    f.render_widget(Paragraph::new(profiles).block(prof_block), prof_area);
 
     let [left, right] = Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)]).areas(body);
     let git_list = list_widget(app, 0, if app.repo.is_some() { "Git" } else { "New repository" });
     let acc_list = list_widget(app, 1, "Accounts & SSH");
-    f.render_stateful_widget(git_list, left, &mut app.states[0]);
-    f.render_stateful_widget(acc_list, right, &mut app.states[1]);
+    // The lists are short enough to never scroll, so their state needn't outlive the frame.
+    f.render_stateful_widget(git_list, left, &mut app.states[0].clone());
+    f.render_stateful_widget(acc_list, right, &mut app.states[1].clone());
 
     draw_info(f, app, info);
 

@@ -324,6 +324,157 @@ pub fn detect_hosts() -> Vec<SshHost> {
         .collect()
 }
 
+/// A key pair already in `~/.ssh` (a private key with its `.pub` beside it).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalKey {
+    /// The private key, as a profile's `ssh_key` would name it (`~/.ssh/<file>`).
+    pub path: String,
+    /// `ed25519`, `rsa`, ...
+    pub kind: String,
+    /// The key itself (the base64 part of the `.pub` line), to compare with an account's keys.
+    pub blob: String,
+    pub comment: String,
+    /// A `Host` in `~/.ssh/config` that already uses it.
+    pub host: Option<String>,
+}
+
+/// How well a key fits a profile, weakest first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum KeyMatch {
+    None,
+    /// The file name or comment holds the account username.
+    Username,
+    /// The comment is (or holds) the profile's email, as `ssh-keygen -C` writes it.
+    Email,
+    /// The account on the host lists this key.
+    Registered,
+}
+
+impl LocalKey {
+    pub fn matches(&self, email: &str, username: Option<&str>, registered: &[String]) -> KeyMatch {
+        let comment = self.comment.to_lowercase();
+        if registered.contains(&self.blob) {
+            return KeyMatch::Registered;
+        }
+        let email = email.trim().to_lowercase();
+        if email.contains('@') && comment.contains(&email) {
+            return KeyMatch::Email;
+        }
+        let file = self.path.rsplit(['/', '\\']).next().unwrap_or("").to_lowercase();
+        if let Some(u) = username.map(|u| u.trim().to_lowercase()).filter(|u| u.len() >= 3)
+            && (file.contains(&u) || comment.contains(&u))
+        {
+            return KeyMatch::Username;
+        }
+        KeyMatch::None
+    }
+
+    /// One line for a list: path, type, comment, and why it fits.
+    pub fn label(&self, m: KeyMatch, username: Option<&str>, host: &str) -> String {
+        let mut parts = vec![self.path.clone(), self.kind.clone()];
+        if !self.comment.is_empty() {
+            parts.push(self.comment.clone());
+        }
+        let g = ui::glyphs();
+        match m {
+            KeyMatch::Registered => parts.push(format!("{} on {host} as @{}", g.check, username.unwrap_or_default())),
+            KeyMatch::Email => parts.push(format!("{} matches email", g.check)),
+            KeyMatch::Username => parts.push(format!("{} matches @{}", g.check, username.unwrap_or_default())),
+            KeyMatch::None => {}
+        }
+        if let Some(h) = &self.host {
+            parts.push(format!("used by Host {h}"));
+        }
+        parts.join(" · ")
+    }
+}
+
+/// Key pairs in `~/.ssh` that no profile uses yet, best-known names first.
+pub fn unused_keys(cfg: &Config) -> Vec<LocalKey> {
+    let Ok(dir) = ssh_dir() else { return Vec::new() };
+    let used: Vec<PathBuf> = cfg.profiles.values().map(Profile::key_path).collect();
+    let hosts = fs::read_to_string(dir.join("config"))
+        .map(|c| parse_hosts(&c))
+        .unwrap_or_default();
+    scan_keys(&dir, "~/.ssh", &used, &hosts)
+}
+
+/// The key pairs in `dir`, named `<prefix>/<file>`, leaving out those at `used` paths.
+pub fn scan_keys(dir: &Path, prefix: &str, used: &[PathBuf], hosts: &[SshHost]) -> Vec<LocalKey> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut keys: Vec<LocalKey> = entries
+        .filter_map(|e| {
+            let path = e.ok()?.path();
+            let file = path.file_name()?.to_str()?;
+            let private = file.strip_suffix(".pub").filter(|p| !p.ends_with("-cert"))?;
+            let private_path = dir.join(private);
+            if !private_path.is_file() || used.contains(&private_path) {
+                return None;
+            }
+            let line = fs::read_to_string(&path).ok()?;
+            let mut it = line.split_whitespace();
+            let kind = it.next()?;
+            let blob = it.next()?;
+            if !kind.starts_with("ssh-") && !kind.starts_with("ecdsa-") && !kind.starts_with("sk-") {
+                return None;
+            }
+            let shown = format!("{prefix}/{private}");
+            let host = hosts
+                .iter()
+                .find(|h| {
+                    h.identity_file
+                        .as_deref()
+                        .is_some_and(|f| expand_tilde(f) == private_path || f == shown)
+                })
+                .map(|h| h.alias.clone());
+            Some(LocalKey {
+                path: shown,
+                kind: kind.trim_start_matches("ssh-").to_string(),
+                blob: blob.to_string(),
+                comment: it.collect::<Vec<_>>().join(" "),
+                host,
+            })
+        })
+        .collect();
+    keys.sort_by(|a, b| a.path.cmp(&b.path));
+    keys
+}
+
+/// Whether the host publishes each account's keys at `https://<host>/<user>.keys`.
+pub fn lists_keys(host: &str) -> bool {
+    matches!(host.to_ascii_lowercase().as_str(), "github.com" | "gitlab.com")
+}
+
+/// The keys an account lists publicly (`https://<host>/<user>.keys`, on github.com and
+/// gitlab.com), as base64 blobs. `None` when the host has no such list or it can't be read.
+pub fn registered_keys(host: &str, user: &str) -> Option<Vec<String>> {
+    let host = host.to_ascii_lowercase();
+    if !lists_keys(&host)
+        || user.is_empty()
+        || !user
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    {
+        return None;
+    }
+    let out = Command::new("curl")
+        .args(["--proto", "=https", "--tlsv1.2", "-fsSL", "--max-time", "8"])
+        .arg(format!("https://{host}/{user}.keys"))
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()
+        .filter(|o| o.status.success())?;
+    Some(
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter_map(|l| l.split_whitespace().nth(1).map(str::to_string))
+            .collect(),
+    )
+}
+
 pub fn keygen(profile: &Profile, no_passphrase: bool) -> Result<()> {
     let key = profile.key_path();
     if key.exists() {
@@ -500,6 +651,49 @@ mod tests {
         let plan = plan_sync(&broken, &c);
         assert!(plan.content.contains("Host mine\n    HostName example.com\n"));
         assert_eq!(plan_sync(&plan.content, &c).content, plan.content);
+    }
+
+    #[test]
+    fn finds_unused_keys_and_matches_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let write = |name: &str, s: &str| fs::write(d.join(name), s).unwrap();
+        write("id_work", "private");
+        write("id_work.pub", "ssh-ed25519 AAAAwork jane@corp.com\n");
+        write("github_janedoe", "private");
+        write("github_janedoe.pub", "ssh-rsa AAAArsa laptop\n");
+        write("used", "private");
+        write("used.pub", "ssh-ed25519 AAAAused x@y.z\n");
+        write("orphan.pub", "ssh-ed25519 AAAAorphan\n");
+        write("id_work-cert.pub", "ssh-ed25519-cert-v01@openssh.com AAAAcert\n");
+        write("known_hosts", "github.com ssh-ed25519 AAAA\n");
+        let hosts = parse_hosts("Host github-work\n  HostName github.com\n  IdentityFile ~/.ssh/id_work\n");
+
+        let keys = scan_keys(d, "~/.ssh", &[d.join("used")], &hosts);
+        let paths: Vec<&str> = keys.iter().map(|k| k.path.as_str()).collect();
+        assert_eq!(paths, ["~/.ssh/github_janedoe", "~/.ssh/id_work"]);
+        let (rsa, work) = (&keys[0], &keys[1]);
+        assert_eq!(work.kind, "ed25519");
+        assert_eq!(work.comment, "jane@corp.com");
+        assert_eq!(work.host.as_deref(), Some("github-work"));
+
+        assert_eq!(work.matches("Jane@Corp.com", None, &[]), KeyMatch::Email);
+        assert_eq!(work.matches("other@x.io", Some("JaneDoe"), &[]), KeyMatch::None);
+        assert_eq!(rsa.matches("other@x.io", Some("JaneDoe"), &[]), KeyMatch::Username);
+        assert_eq!(
+            rsa.matches("", Some("jd"), &[]),
+            KeyMatch::None,
+            "too short to be telling"
+        );
+        assert_eq!(rsa.matches("", None, &["AAAArsa".to_string()]), KeyMatch::Registered);
+        assert!(
+            work.label(KeyMatch::Email, None, "github.com")
+                .contains("matches email")
+        );
+        assert!(
+            work.label(KeyMatch::None, None, "github.com")
+                .contains("used by Host github-work")
+        );
     }
 
     #[test]
