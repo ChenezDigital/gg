@@ -14,9 +14,11 @@ It never writes `~/.gitconfig` or any other global Git setting.
 
 ### Location
 
-1. `$GG_CONFIG`, if set (any path)
+1. `$GG_CONFIG`, if set and not empty (any path)
 2. `$XDG_CONFIG_HOME/gg/config.toml`, if `XDG_CONFIG_HOME` is an absolute path
 3. `~/.config/gg/config.toml` (Linux **and** macOS; on Windows `%USERPROFILE%\.config\gg\config.toml`)
+
+`gg --help` ends with the path in use, and the dashboard shows it under the Profiles pane.
 
 On Windows, `~` in paths such as `ssh_key` means `%USERPROFILE%`, the same directory OpenSSH and Git for Windows use for `~/.ssh`.
 

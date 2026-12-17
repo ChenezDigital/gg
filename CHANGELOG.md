@@ -6,16 +6,21 @@ All notable changes to gg are documented here. The format follows [Keep a Change
 
 ### Added
 
+- The dashboard has an *Update gg* item (`l`) that runs `gg self-update`. It shows a newer release in its title and on that item while it is open: it now starts the daily check itself when it opens, instead of only after you leave it.
+- `gg --help` ends with the path of the config file in use, and the dashboard shows it under the Profiles pane.
+- Adding or editing a profile offers the key pairs already in `~/.ssh` that no profile uses, so an existing key can be used instead of generating a new one. One that seems to belong to the account is chosen to start with: a key the account lists on github.com or gitlab.com, else one whose comment holds the profile's email, else one whose name or comment holds the username.
 - `gg pr`: runs `gh pr` as the GitHub account of the profile the repository's remote authenticates as, whichever account `gh` has active. With no arguments, or only flags, it opens a pull request (`gh pr create`). The repository is passed to `gh` with the remote's SSH alias translated back to the real host. If `gh` isn't logged in to the account, `gg` offers `gh auth login` and then restores the previously active account.
 
 ### Changed
 
+- Clone, Init and adding or editing a profile ask everything on one form instead of one question at a time. Clone and Init show theirs over the dashboard. Fields show their defaults, are checked as you type, and fill each other in: Clone's directory follows the repository, and Init's owner, `origin` URL and folder follow the account and name. `gg profile add` and `gg profile edit` use the same form in the terminal. Init no longer asks "Proceed?" separately: submitting the form is the confirmation.
 - The dashboard's Repository and Profiles panes are laid out in aligned columns: Repository rows carry a `repo` / `user` / remote-name label, and Profiles lines up name, key status and GitHub user.
 
 ### Fixed
 
 - Profile colors and yellow highlights are readable in Windows PowerShell 5.1, whose console remaps dark magenta to its blue background and dark yellow to near-white. The default profile was invisible there. gg now uses the bright color variants.
-- `install.sh` on Linux failed with a 404: it asked for a glibc build (`gg-<arch>-unknown-linux-gnu.tar.gz`) that no release has. It downloads the static musl build again, and no longer adds an application-menu entry, which a command-line program doesn't need. Releases keep building musl, which `gg update` downloads.
+- `install.sh` on Linux failed with a 404: it asked for a glibc build (`gg-<arch>-unknown-linux-gnu.tar.gz`) that no release has. It downloads the static musl build again, and no longer adds an application-menu entry, which a command-line program doesn't need. Releases keep building musl, which `gg self-update` downloads.
+- An empty `GG_CONFIG` is ignored instead of being taken as the config file's path.
 
 ## [0.3.0] - 2026-12-02
 

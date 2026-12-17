@@ -1,7 +1,7 @@
 use std::process::ExitCode;
 
 use anyhow::{Result, bail};
-use clap::{CommandFactory, Parser, Subcommand};
+use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 
 use gg::commands::{self, ProfileFields};
 use gg::config::Config;
@@ -11,10 +11,7 @@ use gg::{git, interactive, ssh, update};
 #[command(
     name = "gg",
     version,
-    about = "Switch between Git accounts (identity + SSH key) and run git with the right one",
-    after_help = "Any other command is passed straight to git, e.g. `gg commit -m msg`, `gg push`, `gg log`.\n\
-                  Use `gg git <args>` for git commands whose names gg uses itself.\n\
-                  Run `gg` with no arguments for the interactive dashboard."
+    about = "Switch between Git accounts (identity + SSH key) and run git with the right one"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -173,12 +170,24 @@ fn pick(cfg: &Config, given: Option<String>, prompt: &str) -> Result<Option<Stri
     interactive::pick_profile(cfg, prompt, current.as_deref())
 }
 
+/// The command line, with help that ends in where the config file is (known only at run time).
+fn command() -> clap::Command {
+    let config = gg::config::config_path().map_or_else(|e| format!("unknown ({e})"), |p| p.display().to_string());
+    Cli::command().after_help(format!(
+        "Any other command is passed straight to git, e.g. `gg commit -m msg`, `gg push`, `gg log`.\n\
+         Use `gg git <args>` for git commands whose names gg uses itself.\n\
+         Run `gg` with no arguments for the interactive dashboard.\n\n\
+         Config file: {config}\n\
+         (set GG_CONFIG to use another)"
+    ))
+}
+
 fn run(cli: Cli) -> Result<i32> {
     let Some(cmd) = cli.command else {
         if interactive::is_tty() {
             return interactive::menu();
         }
-        Cli::command().print_help()?;
+        command().print_help()?;
         return Ok(0);
     };
     let mut cfg = Config::load()?;
@@ -271,7 +280,7 @@ fn run(cli: Cli) -> Result<i32> {
 }
 
 fn main() -> ExitCode {
-    let cli = Cli::parse();
+    let cli = Cli::from_arg_matches(&command().get_matches()).unwrap_or_else(|e| e.exit());
     let notice = !matches!(
         cli.command,
         Some(Cmd::SelfUpdate { .. } | Cmd::UpdateCheck | Cmd::Completions { .. })

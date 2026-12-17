@@ -13,7 +13,8 @@ src/
 ├── ssh.rs          ~/.ssh/config parsing, managed block, keygen, connection test
 ├── gh.rs           Optional GitHub CLI integration: account import, adding keys with gh
 ├── commands.rs     Command implementations (whoami, use, clone, remote, profile, passthrough)
-├── interactive.rs  Prompts (dialoguer), setup wizard, dashboard actions, terminal state
+├── interactive.rs  Prompts (dialoguer) and forms, setup wizard, dashboard actions, terminal state
+├── form.rs         One-screen forms (ratatui): text, choice, toggle and note fields
 ├── tui.rs          Dashboard (ratatui + crossterm)
 ├── ui.rs           Shared colors and message formatting (console)
 └── update.rs       self-update and the daily new-release notice
@@ -30,7 +31,7 @@ Dependencies, and why each is used:
 | `anyhow` | Error context |
 | `dirs` | Home directory |
 | `dialoguer`, `console` | Prompts and colored output |
-| `ratatui`, `crossterm` | Dashboard |
+| `ratatui`, `crossterm` | Dashboard and forms |
 | `ctrlc`, `libc` (Unix), `crossterm_winapi` (Windows) | Ctrl-C handling and terminal mode save/restore |
 | `sha2` | Verifies `self-update` downloads |
 
@@ -131,10 +132,10 @@ The dashboard is an immediate-mode ratatui app: `App` holds the state (config, r
 
 ### Running actions
 
-Actions reuse the CLI code, so prompts and output are identical. `run_suspended`:
+Actions reuse the CLI code, so prompts and output are identical. An action that starts with a form (Clone, Init: `interactive::form_for`) asks it first, over the dashboard (`form::run_over`); Esc there leaves the dashboard as it was. Then `run_suspended`:
 
 1. leaves raw mode and the alternate screen, restores the original termios, and shows the cursor;
-2. prints a banner and runs `interactive::run_action`;
+2. prints a banner and runs `interactive::run_action` with the form's answers, which it prints as a summary (without answers, as from the CLI, the action shows its form inline with `form::run`);
 3. **restores the original termios again**, because a child such as `ssh-keygen` may have been killed while echo was off;
 4. if the action printed output, waits for a key;
 5. re-enters the alternate screen and raw mode, clears, refreshes, and shows `✓ finished`, `· cancelled` or `✗ error` in the status line.
@@ -142,6 +143,8 @@ Actions reuse the CLI code, so prompts and output are identical. `run_suspended`
 ### Ctrl-C
 
 Prompts read in raw mode, but the kernel still sends SIGINT to the whole foreground process group, including `gg` and any child.
+
+Forms are different: crossterm's raw mode turns off the terminal's signal keys (`ISIG` on Unix, processed input on Windows), so Ctrl-C reaches a form as a key press, and the form cancels itself. No handler or injected key is involved.
 
 - A `ctrlc` handler is installed once. In plain CLI mode it restores the termios captured at start-up, shows the cursor, and exits 130.
 - While the dashboard runs (`DASHBOARD` flag), the handler does nothing. The prompt returns an `Interrupted` error, or the child exits from the signal; `ssh::keygen` maps that to `Interrupted`. `run_action` turns it into "cancelled" and the dashboard continues.
