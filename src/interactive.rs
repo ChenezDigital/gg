@@ -9,7 +9,11 @@ use dialoguer::theme::ColorfulTheme;
 use dialoguer::{Confirm, Input, Select};
 
 use crate::commands;
-use crate::config::{Config, Profile, config_path, validate_profile_name};
+use crate::config::{
+    Config, Profile, check_author, check_email, check_host_name, check_key_path, check_profile_name, config_path,
+};
+use crate::form::{self, Field, Fields, Form};
+use crate::ssh::KeyMatch;
 use crate::{gh, git, ssh};
 
 pub fn is_tty() -> bool {
@@ -252,25 +256,333 @@ fn select(label: &str, items: &[String], default: usize) -> Result<Option<usize>
     })
 }
 
-pub fn prompt_profile(name: &str, mut p: Profile) -> Result<Profile> {
+/// What a profile form does with the profile's name.
+#[derive(Clone, Copy)]
+pub enum ProfileName<'a> {
+    /// A new profile; its name is asked, starting from this suggestion.
+    Ask(&'a str),
+    /// A new profile whose name is already chosen (`gg profile add <name>`).
+    Given(&'a str),
+    /// An existing profile being edited.
+    Editing(&'a str),
+}
+
+/// The error a cancelled form ends a command with: exit code 130, as for Ctrl-C.
+pub fn cancelled() -> anyhow::Error {
+    std::io::Error::new(std::io::ErrorKind::Interrupted, "cancelled").into()
+}
+
+/// Asks for a profile's details on one form. `None`: cancelled.
+///
+/// Key pairs already in ~/.ssh that no profile uses are offered as the profile's key. One that
+/// fits is chosen to start with: a key the account lists on its host (github.com and gitlab.com
+/// publish them, checked when the username is known up front), else one whose comment holds the
+/// email (`ssh-keygen -C` writes it there), else one whose file name or comment holds the username.
+pub fn profile_form(cfg: &Config, name: ProfileName, base: Profile) -> Result<Option<(String, Profile)>> {
     require_tty("entering profile details")?;
-    println!("Profile '{name}':");
-    loop {
-        p.name = input("Commit author name", &p.name, false)?;
-        p.email = input("Commit author email", &p.email, false)?;
-        let user = input(
-            "Account username (optional, verifies SSH login)",
-            p.username.as_deref().unwrap_or(""),
-            true,
-        )?;
-        p.username = Some(user).filter(|u| !u.is_empty());
-        p.hostname = input("Git host", &p.hostname, false)?;
-        p.ssh_alias = input("SSH host alias", &p.ssh_alias, false)?;
-        p.ssh_key = input("SSH private key", &p.ssh_key, false)?;
-        match p.validate() {
-            Ok(()) => return Ok(p),
-            Err(e) => eprintln!("error: {e}. Please try again."),
+    let (title, fixed, suggested) = match name {
+        ProfileName::Ask(s) => ("New profile".to_string(), None, s),
+        ProfileName::Given(n) => (format!("New profile '{n}'"), Some(n), n),
+        ProfileName::Editing(n) => (format!("Edit profile '{n}'"), Some(n), n),
+    };
+    let editing = matches!(name, ProfileName::Editing(_));
+    // An alias and key still at their name-based defaults follow the name as it is typed.
+    let generated = Profile::with_defaults(suggested);
+    let derived_alias = !editing && base.ssh_alias == generated.ssh_alias;
+    let derived_key = !editing && base.ssh_key == generated.ssh_key;
+    let has_key = base.key_path().exists();
+
+    let keys = ssh::unused_keys(cfg);
+    // Worth a network lookup only when a key is still to be chosen.
+    let checked_user = base
+        .username
+        .clone()
+        .filter(|_| !has_key && !keys.is_empty() && ssh::lists_keys(&base.hostname));
+    let registered = match &checked_user {
+        Some(u) => {
+            println!(
+                "{}",
+                crate::ui::dim(format!("Looking up the SSH keys @{u} has on {}…", base.hostname))
+            );
+            ssh::registered_keys(&base.hostname, u).unwrap_or_default()
         }
+        None => Vec::new(),
+    };
+
+    let mut fields = Vec::new();
+    if fixed.is_none() {
+        let taken: Vec<String> = cfg.profiles.keys().cloned().collect();
+        fields.push(
+            Field::text("profile", "Profile name")
+                .value(suggested)
+                .help("A short name for this account, e.g. personal or work")
+                .check(move |v| {
+                    check_profile_name(v)?;
+                    if taken.iter().any(|t| t == v) {
+                        return Err(format!("profile '{v}' already exists"));
+                    }
+                    Ok(())
+                }),
+        );
+    }
+    fields.push(
+        Field::text("author", "Commit author name")
+            .value(&base.name)
+            .check(check_author)
+            .help("user.name in your commits"),
+    );
+    fields.push(
+        Field::text("email", "Commit author email")
+            .value(&base.email)
+            .check(check_email)
+            .help("user.email in your commits"),
+    );
+    fields.push(
+        Field::text("username", "Account username")
+            .value(base.username.as_deref().unwrap_or(""))
+            .optional()
+            .help("Optional: your login on the host, so `gg ssh test` can check which account a key signs in as"),
+    );
+    fields.push(
+        Field::text("host", "Git host")
+            .value(&base.hostname)
+            .check(|v| check_host_name("hostname", v))
+            .help("e.g. github.com, gitlab.com or your company's server"),
+    );
+    let others: Vec<(String, String)> = cfg
+        .profiles
+        .iter()
+        .filter(|(n, _)| !(editing && Some(n.as_str()) == fixed))
+        .map(|(n, p)| (n.clone(), p.ssh_alias.clone()))
+        .collect();
+    let alias = Field::text("alias", "SSH host alias")
+        .help("The Host gg adds to ~/.ssh/config for this account")
+        .check(move |v| {
+            check_host_name("SSH alias", v)?;
+            if let Some((n, _)) = others.iter().find(|(_, a)| a == v) {
+                return Err(format!("SSH alias '{v}' is already used by profile '{n}'"));
+            }
+            Ok(())
+        });
+    fields.push(if derived_alias {
+        alias
+    } else {
+        alias.value(&base.ssh_alias)
+    });
+    if !keys.is_empty() {
+        fields.push(Field::choice("keysrc", "SSH key", Vec::new(), 0));
+    }
+    let key = Field::text("key", "Key file")
+        .check(check_key_path)
+        .help("The private key; when it doesn't exist yet, gg can generate it");
+    fields.push(if derived_key { key } else { key.value(&base.ssh_key) });
+
+    let key_list = keys.clone();
+    let fixed_name = fixed.map(str::to_string);
+    let form = Form::new(&title, "Save", fields).on_change(move |f| {
+        let name = fixed_name.clone().unwrap_or_else(|| f.text("profile"));
+        let d = Profile::with_defaults(&name);
+        if derived_alias {
+            f.set_default("alias", &d.ssh_alias);
+        }
+        if derived_key {
+            f.set_default("key", &d.ssh_key);
+        }
+        if key_list.is_empty() {
+            return;
+        }
+        let email = f.text("email");
+        let user = Some(f.text("username")).filter(|u| !u.is_empty());
+        let host = f.text("host");
+        // The account's listed keys count only while the username is the one they were read for.
+        let same_user = matches!((&user, &checked_user), (Some(u), Some(c)) if u.eq_ignore_ascii_case(c));
+        let reg: &[String] = if same_user { &registered } else { &[] };
+        let matches: Vec<KeyMatch> = key_list
+            .iter()
+            .map(|k| k.matches(&email, user.as_deref(), reg))
+            .collect();
+        let mut options = vec![if has_key {
+            "The key file below".to_string()
+        } else {
+            "A new key, at the path below".to_string()
+        }];
+        options.extend(
+            key_list
+                .iter()
+                .zip(&matches)
+                .map(|(k, m)| k.label(*m, user.as_deref(), &host)),
+        );
+        f.set_options("keysrc", options);
+        if !f.changed("keysrc") {
+            let best = matches
+                .iter()
+                .enumerate()
+                .filter(|(_, m)| **m > KeyMatch::None)
+                .max_by_key(|(i, m)| (**m, std::cmp::Reverse(*i)))
+                .map(|(i, _)| i + 1);
+            f.select("keysrc", if has_key { 0 } else { best.unwrap_or(0) });
+        }
+        let chosen = f.choice("keysrc");
+        f.set_hidden("key", chosen > 0);
+        let help = match chosen.checked_sub(1).map(|i| matches[i]) {
+            None => format!(
+                "←→ to use one of the {} key(s) already in ~/.ssh instead",
+                key_list.len()
+            ),
+            Some(KeyMatch::Registered) => format!("This key is on {host}: the account already accepts it"),
+            Some(KeyMatch::Email) => "Its comment is this profile's email: likely made for this account".into(),
+            Some(KeyMatch::Username) => {
+                "Its name or comment mentions the username: likely made for this account".into()
+            }
+            Some(KeyMatch::None) => "An existing key no profile uses yet".into(),
+        };
+        f.set_help("keysrc", &help);
+    });
+
+    let Some(f) = form::run(form)? else {
+        return Ok(None);
+    };
+    let name = fixed.map_or_else(|| f.text("profile"), str::to_string);
+    let found = if keys.is_empty() {
+        None
+    } else {
+        f.choice("keysrc").checked_sub(1).map(|i| keys[i].path.clone())
+    };
+    let user = f.text("username");
+    let p = Profile {
+        name: f.text("author"),
+        email: f.text("email"),
+        hostname: f.text("host"),
+        ssh_alias: f.text("alias"),
+        ssh_key: found.unwrap_or_else(|| f.text("key")),
+        username: Some(user).filter(|u| !u.is_empty()),
+    };
+    p.validate()?;
+    Ok(Some((name, p)))
+}
+
+/// A choice of profile, standing for the profile names.
+fn profile_choice(cfg: &Config, key: &'static str, label: &str, preselect: Option<&str>) -> Field {
+    let names: Vec<String> = cfg.profiles.keys().cloned().collect();
+    let labels = cfg
+        .profiles
+        .iter()
+        .map(|(n, p)| format!("{n} · {} <{}>", p.name, p.email))
+        .collect();
+    let selected = preselect.and_then(|d| names.iter().position(|n| n == d)).unwrap_or(0);
+    Field::choice_of(key, label, labels, names, selected)
+}
+
+/// The directory `git clone` makes for a repository: its last path part, without `.git`.
+fn clone_dir_of(repo: &str) -> String {
+    let last = repo
+        .trim()
+        .trim_end_matches('/')
+        .rsplit(['/', ':'])
+        .next()
+        .unwrap_or("");
+    last.strip_suffix(".git").unwrap_or(last).to_string()
+}
+
+pub fn clone_form(cfg: &Config) -> Result<Form> {
+    cfg.ensure_profiles()?;
+    Ok(Form::new(
+        "Clone a repository",
+        "Clone",
+        vec![
+            Field::text("repo", "Repository").help("owner/repo, or an SSH or HTTPS URL"),
+            profile_choice(cfg, "profile", "Clone as", cfg.default.as_deref())
+                .help("The account to clone with: its SSH key and commit identity"),
+            Field::text("dir", "Directory")
+                .optional()
+                .help("Where to clone it; empty for the repository's name"),
+        ],
+    )
+    .on_change(|f| {
+        let dir = clone_dir_of(&f.text("repo"));
+        f.set_default("dir", &dir);
+    }))
+}
+
+pub fn init_form(cfg: &Config) -> Result<Form> {
+    cfg.ensure_profiles()?;
+    let profiles: Vec<Profile> = cfg.profiles.values().cloned().collect();
+    let accounts: Vec<Option<gh::Account>> = profiles
+        .iter()
+        .map(|p| gh::available().then(|| gh::account_for(p)).flatten())
+        .collect();
+    let cwd = std::env::current_dir()?;
+    let here = cwd.clone();
+    Ok(Form::new(
+        "New repository",
+        "Create",
+        vec![
+            profile_choice(cfg, "profile", "Owner account", cfg.default.as_deref())
+                .help("The account the repository belongs to: its SSH key and commit identity"),
+            Field::text("owner", "Owner").help("The user or organization on the host"),
+            Field::text("repo", "Repository name")
+                .help("Letters, digits, '-', '_' and '.'")
+                .check(move |v| {
+                    valid_repo_name(v).map_err(str::to_string)?;
+                    let dir = here.join(v);
+                    if dir.exists() && dir.read_dir().is_ok_and(|mut d| d.next().is_some()) {
+                        return Err(format!("{} already exists and is not empty", dir.display()));
+                    }
+                    Ok(())
+                }),
+            Field::text("branch", "Default branch").default("main"),
+            Field::choice("conn", "Connection", vec!["SSH".into(), "HTTPS".into()], 0)
+                .help("SSH signs in with the profile's key; HTTPS with your credential helper"),
+            Field::toggle("readme", "README + first commit", true),
+            Field::toggle("create", "Create on GitHub", true).hidden(true),
+            Field::choice("vis", "Visibility", vec!["Private".into(), "Public".into()], 0).hidden(true),
+            Field::note("origin", "origin"),
+            Field::note("folder", "folder"),
+        ],
+    )
+    .on_change(move |f| {
+        let i = f.choice("profile");
+        let p = &profiles[i];
+        f.set_default("owner", p.username.as_deref().unwrap_or(""));
+        let acc = &accounts[i];
+        f.set_hidden("create", acc.is_none());
+        if let Some(a) = acc {
+            f.set_label("create", &format!("Create on {}", a.host));
+            f.set_help("create", &format!("With gh, signed in as {}", a.user));
+        }
+        let create = acc.is_some() && f.toggle("create");
+        f.set_hidden("vis", !create);
+        let or = |v: String, placeholder: &str| if v.is_empty() { placeholder.to_string() } else { v };
+        let repo = or(f.text("repo"), "<name>");
+        let slug = format!("{}/{repo}", or(f.text("owner"), "<owner>"));
+        let url = if f.choice("conn") == 0 {
+            git::ssh_url(p, &slug)
+        } else {
+            git::https_url(p, &slug)
+        };
+        f.set_note("origin", &url);
+        f.set_note("folder", &cwd.join(&repo).display().to_string());
+    }))
+}
+
+/// The form an action starts with, for the dashboard to show over itself before running it.
+pub fn form_for(cfg: &Config, action: Action) -> Option<Result<Form>> {
+    match action {
+        Action::Clone => Some(clone_form(cfg)),
+        Action::Init => Some(init_form(cfg)),
+        _ => None,
+    }
+}
+
+/// The answers given on the dashboard (printed, so the action's output starts with them), or
+/// else the form asked inline. `None`: cancelled.
+fn answers(cfg: &Config, given: Option<Fields>, make: fn(&Config) -> Result<Form>) -> Result<Option<Fields>> {
+    match given {
+        Some(f) => {
+            f.print_summary();
+            Ok(Some(f))
+        }
+        None => form::run(make(cfg)?),
     }
 }
 
@@ -288,24 +600,12 @@ pub fn pick_profile(cfg: &Config, prompt: &str, preselect: Option<&str>) -> Resu
     Ok(select(prompt, &items, default)?.map(|i| names[i].clone()))
 }
 
-fn ask_new_profile_name(cfg: &Config, suggested: &str) -> Result<String> {
-    loop {
-        let name = input("Profile name", suggested, false)?;
-        match validate_profile_name(&name) {
-            Err(e) => eprintln!("error: {e}"),
-            Ok(()) if cfg.profiles.contains_key(&name) => eprintln!("error: profile '{name}' already exists"),
-            Ok(()) => return Ok(name),
-        }
-    }
-}
-
-/// Asks for a profile name and the details of a `gh` account, pre-filled from its GitHub profile.
-fn profile_from_gh(cfg: &Config, acc: &gh::Account) -> Result<(String, Profile)> {
-    let name = ask_new_profile_name(cfg, &gh::profile_name_for(&acc.user))?;
-    let mut base = Profile::with_defaults(&name);
+/// Asks for a new profile on the form, pre-filled from a `gh` account's GitHub profile.
+fn profile_from_gh(cfg: &Config, acc: &gh::Account) -> Result<Option<(String, Profile)>> {
+    let suggested = gh::profile_name_for(&acc.user);
+    let mut base = Profile::with_defaults(&suggested);
     fill_from_gh(&mut base, acc);
-    let p = prompt_profile(&name, base)?;
-    Ok((name, p))
+    profile_form(cfg, ProfileName::Ask(&suggested), base)
 }
 
 /// Copies a `gh` account's host and username into `p`, plus the name and email its GitHub
@@ -459,12 +759,11 @@ pub fn setup(cfg: &mut Config) -> Result<()> {
             continue;
         }
         let suggested = h.alias.split_once('-').map_or(h.alias.as_str(), |(_, rest)| rest);
-        let name = ask_new_profile_name(cfg, suggested)?;
         let mut base = Profile {
             hostname: hostname.clone(),
             ssh_alias: h.alias.clone(),
             ssh_key: key.clone(),
-            ..Profile::with_defaults(&name)
+            ..Profile::with_defaults(suggested)
         };
         // Linking the host to its gh account fills in the details and keeps that account from
         // being offered again as a separate profile below.
@@ -482,8 +781,10 @@ pub fn setup(cfg: &mut Config) -> Result<()> {
             fill_from_gh(&mut base, acc);
             base.hostname = hostname.clone();
         }
-        let p = prompt_profile(&name, base)?;
-        insert_profile(cfg, name, p)?;
+        // Esc skips this one.
+        if let Some((name, p)) = profile_form(cfg, ProfileName::Ask(suggested), base)? {
+            insert_profile(cfg, name, p)?;
+        }
     }
 
     for acc in gh::unimported(cfg) {
@@ -496,7 +797,9 @@ pub fn setup(cfg: &mut Config) -> Result<()> {
         )? {
             continue;
         }
-        let (name, p) = profile_from_gh(cfg, &acc)?;
+        let Some((name, p)) = profile_from_gh(cfg, &acc)? else {
+            continue;
+        };
         if let Err(e) = insert_profile(cfg, name, p) {
             eprintln!("error: {e}");
         }
@@ -511,8 +814,10 @@ pub fn setup(cfg: &mut Config) -> Result<()> {
         if !confirm(prompt, cfg.profiles.is_empty())? {
             break;
         }
-        let name = ask_new_profile_name(cfg, if cfg.profiles.is_empty() { "personal" } else { "work" })?;
-        let p = prompt_profile(&name, Profile::with_defaults(&name))?;
+        let suggested = if cfg.profiles.is_empty() { "personal" } else { "work" };
+        let Some((name, p)) = profile_form(cfg, ProfileName::Ask(suggested), Profile::with_defaults(suggested))? else {
+            continue;
+        };
         if let Err(e) = insert_profile(cfg, name, p) {
             eprintln!("error: {e}");
         }
@@ -611,10 +916,11 @@ fn pick_remote(prompt: &str) -> Result<Option<String>> {
     Ok(select(prompt, &remotes, 0)?.map(|i| remotes[i].clone()))
 }
 
-/// Runs an action in the normal (non-TUI) terminal. Ok(false) means it was cancelled.
-pub fn run_action(cfg: &mut Config, action: Action) -> Result<bool> {
+/// Runs an action in the normal (non-TUI) terminal, with the answers to its form when the
+/// dashboard already asked them (see [`form_for`]). Ok(false) means it was cancelled.
+pub fn run_action(cfg: &mut Config, action: Action, given: Option<Fields>) -> Result<bool> {
     let _ = require_tty("gg");
-    match run_action_inner(cfg, action) {
+    match run_action_inner(cfg, action, given) {
         Err(e) if is_interrupt(&e) => {
             println!();
             Ok(false)
@@ -633,7 +939,7 @@ pub fn is_interrupt(e: &anyhow::Error) -> bool {
     })
 }
 
-fn run_action_inner(cfg: &mut Config, action: Action) -> Result<bool> {
+fn run_action_inner(cfg: &mut Config, action: Action, given: Option<Fields>) -> Result<bool> {
     match action {
         Action::Quit => return Ok(false),
         Action::Whoami => commands::whoami(cfg)?,
@@ -651,12 +957,12 @@ fn run_action_inner(cfg: &mut Config, action: Action) -> Result<bool> {
             commands::set_default(cfg, &n)?;
         }
         Action::Clone => {
-            let repo = input("Repository (owner/repo or URL)", "", false)?;
-            let Some(profile) = pick_profile(cfg, "Clone as", cfg.default.clone().as_deref())? else {
+            let Some(f) = answers(cfg, given, clone_form)? else {
                 return Ok(false);
             };
-            let dir = input("Directory (empty for default)", "", true)?;
-            let mut args = vec![repo];
+            let profile = f.chosen("profile");
+            let mut args = vec![f.text("repo")];
+            let dir = f.typed("dir");
             if !dir.is_empty() {
                 args.push(dir);
             }
@@ -671,7 +977,7 @@ fn run_action_inner(cfg: &mut Config, action: Action) -> Result<bool> {
                 );
             }
         }
-        Action::Init => return run_init(cfg),
+        Action::Init => return run_init(cfg, given),
         Action::Status => {
             git::passthrough(&["status"])?;
         }
@@ -771,16 +1077,14 @@ fn run_action_inner(cfg: &mut Config, action: Action) -> Result<bool> {
                 };
                 c
             };
-            match choice {
-                Some(acc) => {
-                    let (name, p) = profile_from_gh(cfg, acc)?;
-                    commands::profile_insert(cfg, &name, p)?;
-                }
-                None => {
-                    let name = ask_new_profile_name(cfg, "")?;
-                    commands::profile_add(cfg, &name, &Default::default())?;
-                }
-            }
+            let entered = match choice {
+                Some(acc) => profile_from_gh(cfg, acc)?,
+                None => profile_form(cfg, ProfileName::Ask(""), Profile::with_defaults(""))?,
+            };
+            let Some((name, p)) = entered else {
+                return Ok(false);
+            };
+            commands::profile_insert(cfg, &name, p)?;
         }
         Action::ProfileEdit => {
             let Some(n) = pick_profile(cfg, "Edit profile", None)? else {
@@ -837,44 +1141,22 @@ fn valid_repo_name(s: &str) -> std::result::Result<(), &'static str> {
 }
 
 /// Guided "new repository" flow: create a repo locally and, with `gh`, on the account's host too.
-/// Everything is prompted first; nothing touches disk until the final confirmation, so backing out
-/// (to clone instead, say) leaves no trace. Ok(false) means it was cancelled.
-fn run_init(cfg: &Config) -> Result<bool> {
-    let Some(name) = pick_profile(cfg, "Owner account", cfg.default.as_deref())? else {
+/// Everything is asked on one form first; nothing touches disk until it is submitted, so backing
+/// out (to clone instead, say) leaves no trace. Ok(false) means it was cancelled.
+fn run_init(cfg: &Config, given: Option<Fields>) -> Result<bool> {
+    let Some(f) = answers(cfg, given, init_form)? else {
         return Ok(false);
     };
+    let name = f.chosen("profile");
     let p = cfg.get(&name)?.clone();
-
-    let owner = input(
-        "Owner (user or organization)",
-        p.username.as_deref().unwrap_or(""),
-        false,
-    )?;
-    let repo = loop {
-        let r = input("Repository name", "", false)?;
-        match valid_repo_name(&r) {
-            Ok(()) => break r,
-            Err(e) => eprintln!("{}", crate::ui::fail(e)),
-        }
-    };
-    let branch = input("Default branch", "main", false)?;
-    let Some(conn) = select("Connection", &["SSH".into(), "HTTPS".into()], 0)? else {
-        return Ok(false);
-    };
-    let ssh = conn == 0;
-    let readme = confirm("Add a README and initial commit?", true)?;
-
-    // Offer to create the repository on the host, when gh is logged in to this account.
+    let owner = f.text("owner");
+    let repo = f.text("repo");
+    let branch = f.text("branch");
+    let ssh = f.choice("conn") == 0;
+    let readme = f.toggle("readme");
     let acc = gh::available().then(|| gh::account_for(&p)).flatten();
-    let (create_remote, private) = match &acc {
-        Some(a) if confirm(&format!("Create {owner}/{repo} on {} now with gh?", a.host), true)? => {
-            let Some(v) = select("Visibility", &["Private".into(), "Public".into()], 0)? else {
-                return Ok(false);
-            };
-            (true, v == 0)
-        }
-        _ => (false, true),
-    };
+    let create_remote = acc.is_some() && !f.is_hidden("create") && f.toggle("create");
+    let private = f.choice("vis") == 0;
 
     let slug = format!("{owner}/{repo}");
     let url = if ssh {
@@ -885,30 +1167,6 @@ fn run_init(cfg: &Config) -> Result<bool> {
     let dir = std::env::current_dir()?.join(&repo);
     if dir.exists() && dir.read_dir().is_ok_and(|mut d| d.next().is_some()) {
         bail!("{} already exists and is not empty", dir.display());
-    }
-
-    println!("\n{}", crate::ui::heading("New repository"));
-    println!("  {:<11}{}", "repo", crate::ui::bold(&slug));
-    println!("  {:<11}{branch}", "branch");
-    println!("  {:<11}{url}", "origin");
-    println!(
-        "  {:<11}{}",
-        "identity",
-        crate::ui::dim(format!("{} <{}>", p.name, p.email))
-    );
-    println!(
-        "  {:<11}{}",
-        "on github",
-        if create_remote {
-            format!("yes ({})", if private { "private" } else { "public" })
-        } else if acc.is_some() {
-            "no (local only)".into()
-        } else {
-            "no (gh not available)".into()
-        }
-    );
-    if !confirm("Proceed?", true)? {
-        return Ok(false);
     }
 
     let dir_str = dir.to_string_lossy().to_string();
@@ -968,6 +1226,43 @@ fn run_init(cfg: &Config) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn two_profiles() -> Config {
+        let mut cfg = Config::default();
+        for (n, u) in [("personal", Some("janedoe")), ("work", None)] {
+            let mut p = Profile::with_defaults(n);
+            p.name = "Jane Doe".into();
+            p.email = format!("jane@{n}.example");
+            p.username = u.map(String::from);
+            cfg.profiles.insert(n.into(), p);
+        }
+        cfg.default = Some("personal".into());
+        cfg
+    }
+
+    #[test]
+    fn clone_and_init_forms() {
+        let cfg = two_profiles();
+        let mut clone = clone_form(&cfg).unwrap();
+        clone.fields.set_default("dir", "x");
+        let shown = form::snapshot(&clone, 90).join("\n");
+        assert!(shown.contains("Clone as") && shown.contains("personal · Jane Doe"));
+
+        let init = init_form(&cfg).unwrap();
+        let shown = form::snapshot(&init, 90).join("\n");
+        assert!(
+            shown.contains("Owner") && shown.contains("janedoe"),
+            "owner defaults to the username"
+        );
+        assert!(shown.contains("git@github-personal:janedoe/<name>"));
+        assert!(
+            !shown.contains("Visibility"),
+            "no gh account: nothing to create on GitHub"
+        );
+        assert_eq!(clone_dir_of("git@github.com:o/my-repo.git"), "my-repo");
+        assert_eq!(clone_dir_of("https://github.com/o/r/"), "r");
+        assert_eq!(clone_dir_of("o/r"), "r");
+    }
 
     #[test]
     fn repo_name_rules() {

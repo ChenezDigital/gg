@@ -14,6 +14,7 @@ use ratatui::widgets::{Block, BorderType, HighlightSpacing, List, ListItem, List
 
 use crate::commands::{self, RemoteState};
 use crate::config::Config;
+use crate::form::{self, Fields};
 use crate::interactive::{self, Action};
 use crate::{git, ui};
 
@@ -383,7 +384,22 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App, original: Option<in
             Some(Entry::Item { label, .. }) => *label,
             _ => "gg",
         };
-        run_suspended(terminal, app, action, label, original)?;
+        // Actions that start with a form (Clone, Init) ask it here, over the dashboard.
+        let given = match interactive::form_for(&app.cfg, action) {
+            None => None,
+            Some(Err(e)) => {
+                app.message = Some(failed(label, &e));
+                continue;
+            }
+            Some(Ok(f)) => match form::run_over(terminal, f, |frame| draw(frame, app))? {
+                Some(answers) => Some(answers),
+                None => {
+                    app.message = Some(cancelled(label));
+                    continue;
+                }
+            },
+        };
+        run_suspended(terminal, app, action, label, original, given)?;
     }
 }
 
@@ -428,13 +444,14 @@ fn run_suspended(
     action: Action,
     label: &str,
     original: Option<interactive::TtyState>,
+    given: Option<Fields>,
 ) -> Result<()> {
     terminal::disable_raw_mode()?;
     interactive::restore_tty(original);
     execute!(io::stdout(), terminal::LeaveAlternateScreen, cursor::Show)?;
     println!("{}\n", ui::banner(label));
 
-    let outcome = Config::load().and_then(|mut cfg| interactive::run_action(&mut cfg, action));
+    let outcome = Config::load().and_then(|mut cfg| interactive::run_action(&mut cfg, action, given));
     // Child programs (ssh-keygen, git, editors) may die mid-prompt with echo turned off.
     interactive::restore_tty(original);
     let pause = match &outcome {
@@ -470,13 +487,21 @@ fn run_suspended(
             format!(" {} ", g.check).green().bold(),
             Span::raw(format!("{label} finished")),
         ]),
-        Ok(false) => Line::from(vec![" · ".dark_gray(), format!("{label} cancelled").dark_gray()]),
-        Err(e) => Line::from(vec![
-            format!(" {} ", g.cross).red().bold(),
-            Span::raw(format!("{label}: {e:#}")),
-        ]),
+        Ok(false) => cancelled(label),
+        Err(e) => failed(label, &e),
     });
     Ok(())
+}
+
+fn cancelled(label: &str) -> Line<'static> {
+    Line::from(vec![" · ".dark_gray(), format!("{label} cancelled").dark_gray()])
+}
+
+fn failed(label: &str, e: &anyhow::Error) -> Line<'static> {
+    Line::from(vec![
+        format!(" {} ", ui::glyphs().cross).red().bold(),
+        Span::raw(format!("{label}: {e:#}")),
+    ])
 }
 
 fn pane(title: &str, focused: bool) -> Block<'static> {
@@ -639,7 +664,7 @@ fn list_widget(app: &App, col: usize, title: &str) -> List<'static> {
         .highlight_spacing(HighlightSpacing::Always)
 }
 
-fn draw(f: &mut ratatui::Frame, app: &mut App) {
+fn draw(f: &mut ratatui::Frame, app: &App) {
     let repo = repo_lines(app);
     let profiles = profile_lines(app);
     let top_h = (repo.len().max(profiles.len()) as u16 + 2).clamp(4, 9);
@@ -683,8 +708,9 @@ fn draw(f: &mut ratatui::Frame, app: &mut App) {
     let [left, right] = Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)]).areas(body);
     let git_list = list_widget(app, 0, if app.repo.is_some() { "Git" } else { "New repository" });
     let acc_list = list_widget(app, 1, "Accounts & SSH");
-    f.render_stateful_widget(git_list, left, &mut app.states[0]);
-    f.render_stateful_widget(acc_list, right, &mut app.states[1]);
+    // The lists are short enough to never scroll, so their state needn't outlive the frame.
+    f.render_stateful_widget(git_list, left, &mut app.states[0].clone());
+    f.render_stateful_widget(acc_list, right, &mut app.states[1].clone());
 
     draw_info(f, app, info);
 
