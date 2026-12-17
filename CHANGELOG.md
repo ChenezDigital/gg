@@ -4,6 +4,8 @@ All notable changes to gg are documented here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-17
+
 ### Added
 
 - The dashboard has an *Update gg* item (`l`) that runs `gg self-update`. It shows a newer release in its title and on that item while it is open: it now starts the daily check itself when it opens, instead of only after you leave it.
@@ -69,7 +71,9 @@ First release.
 - Linux (musl), macOS and Windows (x64 and ARM64) builds with checksums and build provenance attestations.
 - `install.sh` and `install.ps1` (Windows PowerShell 5.1 and PowerShell 7).
 
-[Unreleased]: https://github.com/ChenezDigital/gg/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/ChenezDigital/gg/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/ChenezDigital/gg/compare/v0.3.0...v0.4.0
+[0.3.0]: https://github.com/ChenezDigital/gg/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/ChenezDigital/gg/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/ChenezDigital/gg/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/ChenezDigital/gg/releases/tag/v0.1.0
