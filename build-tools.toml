@@ -18,6 +18,12 @@ changelog = "CHANGELOG.md"
 [rust]
 msrv = "1.88"
 
+[linux]
+# A static command-line program: musl builds, which run on any distribution (src/update.rs downloads these), and no
+# icons or application-menu entry from install.sh.
+libc = "musl"
+desktop-entry = false
+
 [ci]
 # gg is a CLI with no system dependencies; install nothing (build-tools' default is eframe's GUI packages).
 linux-packages = ""

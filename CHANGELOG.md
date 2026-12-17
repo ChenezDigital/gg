@@ -15,6 +15,7 @@ All notable changes to gg are documented here. The format follows [Keep a Change
 ### Fixed
 
 - Profile colors and yellow highlights are readable in Windows PowerShell 5.1, whose console remaps dark magenta to its blue background and dark yellow to near-white. The default profile was invisible there. gg now uses the bright color variants.
+- `install.sh` on Linux failed with a 404: it asked for a glibc build (`gg-<arch>-unknown-linux-gnu.tar.gz`) that no release has. It downloads the static musl build again, and no longer adds an application-menu entry, which a command-line program doesn't need. Releases keep building musl, which `gg update` downloads.
 
 ## [0.3.0] - 2026-12-02
 
