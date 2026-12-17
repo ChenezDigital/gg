@@ -106,7 +106,7 @@ pub struct Config {
 /// `$GG_CONFIG`, else `$XDG_CONFIG_HOME/gg/config.toml`, else `~/.config/gg/config.toml`
 /// (also on macOS, matching most command-line tools there).
 pub fn config_path() -> Result<PathBuf> {
-    if let Some(p) = std::env::var_os("GG_CONFIG") {
+    if let Some(p) = std::env::var_os("GG_CONFIG").filter(|p| !p.is_empty()) {
         return Ok(p.into());
     }
     let dir = std::env::var_os("XDG_CONFIG_HOME")
@@ -138,6 +138,14 @@ pub fn expand_tilde(p: &str) -> PathBuf {
         return home.join(rest);
     }
     PathBuf::from(p)
+}
+
+/// `path` with the home directory written as `~`, for showing it.
+pub fn tilde(path: &std::path::Path) -> String {
+    match home_dir().and_then(|h| path.strip_prefix(h).ok().map(|r| r.to_path_buf())) {
+        Some(rest) => format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display()),
+        None => path.display().to_string(),
+    }
 }
 
 pub fn validate_profile_name(name: &str) -> Result<()> {

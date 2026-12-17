@@ -87,6 +87,7 @@ Run `gg` with no arguments in a terminal. If no profiles exist, it offers to run
 | | `k` | Generate key | `gg ssh keygen` |
 | | `v` | Public key | `gg ssh pubkey` |
 | | `i` | Setup wizard | `gg setup` |
+| | `l` | Update gg | `gg self-update`; the title shows when a newer release is out ([update notice](installation.md#update-notice)) |
 | | `q` | Quit | |
 
 The Git column is disabled outside a repository.

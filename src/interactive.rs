@@ -883,6 +883,7 @@ pub enum Action {
     SshKeygen,
     SshPubkey,
     Setup,
+    Update,
     Quit,
 }
 
@@ -1119,6 +1120,7 @@ fn run_action_inner(cfg: &mut Config, action: Action, given: Option<Fields>) -> 
             share_public_key(&n, cfg.get(&n)?)?;
         }
         Action::Setup => setup(cfg)?,
+        Action::Update => crate::update::self_update(false)?,
     }
     Ok(true)
 }
