@@ -18,6 +18,7 @@ All notable changes to gg are documented here. The format follows [Keep a Change
 
 ### Fixed
 
+- A config without profiles no longer empties gg's managed block in `~/.ssh/config`. Running `gg` once with `GG_CONFIG` pointing at a missing or empty file used to remove the `Host` aliases of every real profile, breaking pushes through them. `gg` now leaves the file alone and warns; removing the last profile with `gg profile remove` still removes its host.
 - Profile colors and yellow highlights are readable in Windows PowerShell 5.1, whose console remaps dark magenta to its blue background and dark yellow to near-white. The default profile was invisible there. gg now uses the bright color variants.
 - `install.sh` on Linux failed with a 404: it asked for a glibc build (`gg-<arch>-unknown-linux-gnu.tar.gz`) that no release has. It downloads the static musl build again, and no longer adds an application-menu entry, which a command-line program doesn't need. Releases keep building musl, which `gg self-update` downloads.
 - An empty `GG_CONFIG` is ignored instead of being taken as the config file's path.

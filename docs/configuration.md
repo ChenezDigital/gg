@@ -115,6 +115,8 @@ Host github-personal            # your own entries, unchanged
 
 To take over a managed entry, copy it outside the markers and edit it; `gg` then treats it as yours.
 
+A config with no profiles never empties the managed block: it is more likely the wrong file (a `GG_CONFIG` pointing elsewhere) than a wish to drop every host, so `gg` leaves `~/.ssh/config` alone and warns. Removing the last profile with `gg profile remove` still removes its host.
+
 ### Keys and permissions
 
 `gg ssh keygen <profile>` runs:

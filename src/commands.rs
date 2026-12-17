@@ -583,7 +583,7 @@ pub fn profile_remove(cfg: &mut Config, name: &str) -> Result<()> {
         "{}",
         ui::ok(format!("Removed profile '{name}' (SSH keys were not deleted)."))
     );
-    ssh::auto_sync(cfg, false);
+    ssh::sync_after_remove(cfg);
     Ok(())
 }
 

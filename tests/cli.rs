@@ -153,6 +153,33 @@ fn ssh_sync_preserves_user_entries() {
 }
 
 #[test]
+fn ssh_sync_leaves_hosts_alone_with_an_empty_config() {
+    let e = Env::with_profiles();
+    let h = e.home.path();
+    e.ok(h, &["whoami"]);
+    let synced = fs::read_to_string(h.join(".ssh/config")).unwrap();
+    assert!(synced.contains("Host github-work"));
+
+    // Another config file without profiles (a stray GG_CONFIG) must not strip the managed hosts.
+    for config in [h.join("missing.toml"), h.join("empty.toml")] {
+        fs::write(h.join("empty.toml"), "").unwrap();
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_gg"));
+        cmd.current_dir(h).args(["profile", "list"]);
+        e.apply(&mut cmd);
+        let out = cmd.env("GG_CONFIG", &config).output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("has no profiles"), "{err}");
+        assert_eq!(fs::read_to_string(h.join(".ssh/config")).unwrap(), synced);
+    }
+
+    // Removing the profiles one by one still clears their hosts, the last one included.
+    e.ok(h, &["profile", "remove", "work"]);
+    e.ok(h, &["profile", "remove", "personal"]);
+    let left = fs::read_to_string(h.join(".ssh/config")).unwrap();
+    assert!(!left.contains("Host github-"), "{left}");
+}
+
+#[test]
 fn use_in_repo_sets_identity_and_remotes() {
     let e = Env::with_profiles();
     let repo = e.home.path().join("repo");
