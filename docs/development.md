@@ -87,6 +87,7 @@ All workflows are in `.github/workflows/`.
 | Workflow | Trigger | Jobs |
 |---|---|---|
 | `ci.yml` | Push to `main`, pull requests | **Lint** (rustfmt, clippy `-D warnings`) · **Test** on Linux x86_64/arm64 and macOS arm64/x86_64 (`cargo test --locked`, `--version` and completion smoke tests) · **MSRV** (`cargo check` on 1.88) · **Installer** (shellcheck) |
+| `retry.yml` | A CI run completes | Re-runs the failed CI jobs when every one of them was never given a runner (macOS arm64 capacity), up to three attempts in all |
 | `security.yml` | Push, pull requests, Mondays, manual | cargo-deny, OSV-Scanner, gitleaks, zizmor, dependency review |
 | `fuzz.yml` | Push to `main`, pull requests, Mondays, manual | Each fuzz target for 60 s (10 min on the weekly run); crash inputs are uploaded as artifacts |
 | `codeql.yml` | Push, pull requests, Wednesdays | CodeQL for Rust and GitHub Actions |

@@ -1,0 +1,21 @@
+# Re-runs a CI run whose jobs failed only because GitHub never gave them a runner, as macOS arm64 jobs often are: the
+# shared retry workflow in github.com/ChenezDigital/build-tools. Up to three attempts in all.
+#
+# Disabled until the repository variable GG_WORKFLOWS is set to "enabled"
+# (Settings › Secrets and variables › Actions › Variables).
+name: Retry
+
+on:
+  workflow_run: # zizmor: ignore[dangerous-triggers] checks out nothing; only reads job annotations and re-runs jobs
+    workflows: [CI]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  retry:
+    if: vars.GG_WORKFLOWS == 'enabled'
+    uses: ChenezDigital/build-tools/.github/workflows/retry.yml@v1
+    permissions:
+      actions: write
+      checks: read
