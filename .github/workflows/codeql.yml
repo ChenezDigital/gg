@@ -21,7 +21,7 @@ concurrency:
 jobs:
   codeql:
     if: vars.GG_WORKFLOWS == 'enabled'
-    uses: ChenezDigital/build-tools/.github/workflows/codeql.yml@v1
+    uses: ChenezDigital/build-tools/.github/workflows/codeql.yml@1c25daa445046a513ad0cd11732130d3bac7ac10 # v1.1.3
     permissions:
       actions: read
       contents: read
